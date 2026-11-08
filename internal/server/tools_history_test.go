@@ -272,6 +272,69 @@ func TestHistoryReadPages(t *testing.T) {
 	}
 }
 
+func TestHistoryReadPeriod(t *testing.T) {
+	st := memoryTestStore(t)
+	u, _ := st.CreateUser("u", nil, false, nil)
+	model := "m"
+	conv, _ := st.CreateConversation(u.ID, nil, &model, nil)
+	for i := 1; i <= 4; i++ {
+		st.CreateMessage(conv.ID, "user", fmt.Sprintf("line %d", i), nil, nil, nil, nil, "")
+	}
+	tctx := ToolContext{Store: st, UserID: u.ID, Timezone: "UTC"}
+	today := time.Now().UTC().Format("2006-01-02")
+	tomorrow := time.Now().UTC().AddDate(0, 0, 1).Format("2006-01-02")
+
+	out, err := executeHistoryRead(fmt.Sprintf(`{"conversation_id":%d,"since":%q,"count":2}`, conv.ID, today), tctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "4 of its messages are since "+today+" (messages 1–4)") || !strings.Contains(out, "[message 2]") ||
+		strings.Contains(out, "[message 3]") || !strings.Contains(out, "start=3 and the same since and until") {
+		t.Fatalf("period page = %q", out)
+	}
+	out, _ = executeHistoryRead(fmt.Sprintf(`{"conversation_id":%d,"since":%q,"start":3}`, conv.ID, today), tctx)
+	if !strings.Contains(out, "Showing messages 3–4 of 4; that is the last one in the period") {
+		t.Fatalf("period tail = %q", out)
+	}
+	out, _ = executeHistoryRead(fmt.Sprintf(`{"conversation_id":%d,"since":%q}`, conv.ID, tomorrow), tctx)
+	if !strings.Contains(out, "None of its messages are since "+tomorrow) || strings.Contains(out, "[message") {
+		t.Fatalf("empty period = %q", out)
+	}
+	if _, err := executeHistoryRead(fmt.Sprintf(`{"conversation_id":%d,"until":"yesterday"}`, conv.ID), tctx); err == nil {
+		t.Fatal("a bad until was accepted")
+	}
+
+	// until is a whole day, included; the next day's midnight is not.
+	f := store.HistoryFilter{Since: "2026-11-06T00:00:00Z", Until: "2026-11-08T00:00:00Z"}
+	for ts, want := range map[string]bool{
+		"2026-11-05T23:59:59Z": false,
+		"2026-11-06T00:00:00Z": true,
+		"2026-11-07T23:59:59Z": true,
+		"2026-11-08T00:00:00Z": false,
+	} {
+		if inPeriod(ts, f) != want {
+			t.Errorf("inPeriod(%s) = %v", ts, !want)
+		}
+	}
+}
+
+func TestAdminHistoryReadPageIsLarger(t *testing.T) {
+	st, dad, son, _, _ := historyFixture(t)
+	model := "m"
+	conv, _ := st.CreateConversation(son.ID, nil, &model, nil)
+	long := strings.Repeat("x", historyReadMaxChars/2)
+	for range 5 {
+		st.CreateMessage(conv.ID, "user", long, nil, nil, nil, nil, "")
+	}
+	out, err := executeAdminHistoryRead(fmt.Sprintf(`{"conversation_id":%d}`, conv.ID), ToolContext{Store: st, UserID: dad.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "You have read all of it") {
+		t.Fatalf("admin page = %q", out[len(out)-200:])
+	}
+}
+
 func TestAdminHistoryToolsWithheldFromNonAdmins(t *testing.T) {
 	defs := ToolDefsForCharacter([]string{"history", "admin_history"})
 	if len(defs) != 7 {

@@ -9,7 +9,7 @@ debug                    = false
 default_model            = "gemma4-31b"
 dial_timeout_seconds     = 10
 response_timeout_seconds = 600
-max_tool_loops           = 10
+max_tool_loops           = 20
 timezone                 = "Europe/London"
 
 # Bootstrap: runs once on first start when the DB has no users.

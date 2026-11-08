@@ -23,6 +23,10 @@ const (
 	// historyReadMaxChars caps one history_read call so a long conversation
 	// is read in pieces rather than filling the context in one go.
 	historyReadMaxChars = 24000
+	// adminHistoryReadMaxChars is the larger cap for admin_history_read,
+	// which is used to audit whole conversations: fewer, bigger pieces mean
+	// fewer tool rounds.
+	adminHistoryReadMaxChars = 100000
 	// historyReadAround is how many messages before a search match the
 	// suggested history_read call starts.
 	historyReadAround = 3
@@ -43,6 +47,14 @@ var (
 )
 
 func (sc historyScope) tool(name string) string { return sc.prefix + name }
+
+// readMaxChars is how much one read call shows at most.
+func (sc historyScope) readMaxChars() int {
+	if sc.admin {
+		return adminHistoryReadMaxChars
+	}
+	return historyReadMaxChars
+}
 
 // historySelf loads the asking user, refusing the admin tools to non-admins.
 // The admin tools are withheld from non-admins' models, so this only trips if
@@ -410,6 +422,9 @@ func (sc historyScope) list(argsJSON string, tctx ToolContext) (string, error) {
 	}
 	fmt.Fprintf(&b, "\n\nNext: to find something inside a conversation, use %s with its conversation_id. To read one, use %s.",
 		sc.tool("search"), sc.tool("read"))
+	if f.Since != "" || f.Until != "" {
+		b.WriteString(" To read only the messages from this period, give it the same since and until.")
+	}
 	return b.String(), nil
 }
 
@@ -560,12 +575,19 @@ func toolNames(toolCalls *string) []string {
 
 func (sc historyScope) read(argsJSON string, tctx ToolContext) (string, error) {
 	var args struct {
-		ConversationID int64 `json:"conversation_id"`
-		Start          int   `json:"start"`
-		Count          int   `json:"count"`
+		ConversationID int64  `json:"conversation_id"`
+		Start          int    `json:"start"`
+		Count          int    `json:"count"`
+		Since          string `json:"since"`
+		Until          string `json:"until"`
 	}
 	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
 		return "", fmt.Errorf("invalid args: %w", err)
+	}
+	period := historyFilterArgs{Since: args.Since, Until: args.Until}
+	f, err := period.filter(tctx.Timezone)
+	if err != nil {
+		return "", err
 	}
 	conv, owner, err := sc.historyConversation(tctx, args.ConversationID, sc.tool("read"))
 	if err != nil {
@@ -579,10 +601,6 @@ func (sc historyScope) read(argsJSON string, tctx ToolContext) (string, error) {
 	if start > len(msgs) && len(msgs) > 0 {
 		return "", fmt.Errorf("start=%d is past the end; the conversation has %d messages", start, len(msgs))
 	}
-	end := len(msgs) // the last message number to show
-	if args.Count > 0 {
-		end = min(start-1+args.Count, len(msgs))
-	}
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "Conversation #%d %q of %s", conv.ID, historyTitle(conv), userLabel(owner))
@@ -595,37 +613,95 @@ func (sc historyScope) read(argsJSON string, tctx ToolContext) (string, error) {
 		return b.String(), nil
 	}
 
+	// The message numbers this call may show: every one, or only those sent
+	// in the period. Numbers stay positions in the whole conversation.
+	filtered := f.Since != "" || f.Until != ""
+	var sel []int // 1-based message numbers
+	for i, m := range msgs {
+		if !filtered || inPeriod(m.CreatedAt, f) {
+			sel = append(sel, i+1)
+		}
+	}
+	if filtered {
+		desc := strings.TrimPrefix(period.describe(), " with messages ")
+		if len(sel) == 0 {
+			fmt.Fprintf(&b, " None of its messages are %s.", desc)
+			return b.String(), nil
+		}
+		fmt.Fprintf(&b, " %s %s (messages %d–%d); only those are shown.",
+			countNoun(len(sel), "of its messages is", "of its messages are"), desc, sel[0], sel[len(sel)-1])
+	}
+	// Drop the numbers before start, then keep at most count.
+	from := sort.SearchInts(sel, start)
+	if from == len(sel) {
+		fmt.Fprintf(&b, " No messages from message %d on are in the period.", start)
+		return b.String(), nil
+	}
+	sel = sel[from:]
+	remaining := sel
+	if args.Count > 0 && args.Count < len(sel) {
+		sel = sel[:args.Count]
+	}
+
+	limit := sc.readMaxChars()
 	used := 0
-	shown := start - 1 // the last message number written
-	for i := start - 1; i < end; i++ {
-		m := msgs[i]
-		left := historyReadMaxChars - used
-		if i > start-1 && utf8.RuneCountInString(m.Content) > left {
+	shown := 0 // how many of sel were written
+	for k, n := range sel {
+		m := msgs[n-1]
+		left := limit - used
+		if k > 0 && utf8.RuneCountInString(m.Content) > left {
 			break
 		}
 		content := m.Content
-		if n := utf8.RuneCountInString(content); n > left {
+		if size := utf8.RuneCountInString(content); size > left {
 			// A single message bigger than the limit: show its start.
-			content = string([]rune(content)[:left]) + fmt.Sprintf("\n[message cut off: %d more characters]", n-left)
+			content = string([]rune(content)[:left]) + fmt.Sprintf("\n[message cut off: %d more characters]", size-left)
 		}
 		used += utf8.RuneCountInString(content)
-		fmt.Fprintf(&b, "\n\n[message %d] %s (%s, %s):\n%s", i+1,
+		fmt.Fprintf(&b, "\n\n[message %d] %s (%s, %s):\n%s", n,
 			historySpeaker(m.Role, m.Name, owner, conv), m.Role, historyTime(m.CreatedAt, tctx.Timezone), content)
 		if names := toolNames(m.ToolCalls); len(names) > 0 {
 			fmt.Fprintf(&b, "\n[used tools: %s]", strings.Join(names, ", "))
 		}
-		shown = i + 1
+		shown = k + 1
 	}
+	first, last := sel[0], sel[shown-1]
 	switch {
-	case shown == len(msgs) && start == 1:
+	case shown == len(remaining) && filtered:
+		fmt.Fprintf(&b, "\n\n[Showing messages %d–%d of %d; that is the last one in the period.]", first, last, len(msgs))
+	case shown == len(remaining) && first == 1:
 		b.WriteString("\n\n[End of conversation. You have read all of it.]")
-	case shown == len(msgs):
-		fmt.Fprintf(&b, "\n\n[Showing messages %d–%d of %d; that is the end of the conversation.]", start, shown, len(msgs))
+	case shown == len(remaining):
+		fmt.Fprintf(&b, "\n\n[Showing messages %d–%d of %d; that is the end of the conversation.]", first, last, len(msgs))
 	default:
-		fmt.Fprintf(&b, "\n\n[Showing messages %d–%d of %d. To read on, call %s with conversation_id=%d and start=%d.]",
-			start, shown, len(msgs), sc.tool("read"), conv.ID, shown+1)
+		same := ""
+		if filtered {
+			same = " and the same since and until"
+		}
+		fmt.Fprintf(&b, "\n\n[Showing messages %d–%d of %d. To read on, call %s with conversation_id=%d and start=%d%s.]",
+			first, last, len(msgs), sc.tool("read"), conv.ID, remaining[shown], same)
 	}
 	return b.String(), nil
+}
+
+// inPeriod reports whether a stored RFC 3339 timestamp falls in a filter's
+// since/until range.
+func inPeriod(ts string, f store.HistoryFilter) bool {
+	t, err := time.Parse(time.RFC3339, ts)
+	if err != nil {
+		return false
+	}
+	if f.Since != "" {
+		if since, err := time.Parse(time.RFC3339, f.Since); err == nil && t.Before(since) {
+			return false
+		}
+	}
+	if f.Until != "" {
+		if until, err := time.Parse(time.RFC3339, f.Until); err == nil && !t.Before(until) {
+			return false
+		}
+	}
+	return true
 }
 
 func executeAdminListUsers(_ string, tctx ToolContext) (string, error) {

@@ -765,7 +765,7 @@ func historyReadFunction(sc historyScope) toolFunction {
 	if sc.admin {
 		whose = "any user's previous conversation"
 	}
-	desc := fmt.Sprintf("Reads messages from %s: who said what and when, numbered from 1 (tool calls are left out). To read around a match from %s, give start a few messages before it and count, e.g. start=40 count=8 for message 43. Without start and count it reads from the beginning, as much as fits, and says where to continue. Don't say something wasn't discussed unless you have read the whole conversation.", whose, sc.tool("search"))
+	desc := fmt.Sprintf("Reads messages from %s: who said what and when, numbered from 1 (tool calls are left out). To read around a match from %s, give start a few messages before it and count, e.g. start=40 count=8 for message 43. Without start and count it reads from the beginning, as much as fits, and says where to continue. To read only what was said in a period (e.g. the last two days of a long conversation), give since and/or until; message numbers stay the same. Don't say something wasn't discussed unless you have read the whole conversation.", whose, sc.tool("search"))
 	if sc.admin {
 		desc = "Admin tool: " + desc
 	}
@@ -787,6 +787,8 @@ func historyReadFunction(sc historyScope) toolFunction {
 					"type":        "integer",
 					"description": "How many messages to read (default: as many as fit).",
 				},
+				"since": historySinceSchema,
+				"until": historyUntilSchema,
 			},
 			Required: []string{"conversation_id"},
 		},
