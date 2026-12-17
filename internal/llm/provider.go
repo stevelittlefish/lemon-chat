@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/stevelittlefish/lemon-chat/internal/config"
 )
@@ -33,6 +35,71 @@ type StatusError struct {
 func (e *StatusError) Error() string {
 	return fmt.Sprintf("model server returned %d: %s", e.Status, e.Body)
 }
+
+// Message returns the server's own explanation: error.message (or a string
+// error, or a top-level message) from an OpenAI-style JSON body, else the body
+// itself, trimmed.
+func (e *StatusError) Message() string {
+	var body struct {
+		Error   json.RawMessage `json:"error"`
+		Message string          `json:"message"`
+	}
+	if json.Unmarshal([]byte(e.Body), &body) == nil {
+		var obj struct {
+			Message string `json:"message"`
+		}
+		var str string
+		switch {
+		case json.Unmarshal(body.Error, &obj) == nil && obj.Message != "":
+			return obj.Message
+		case json.Unmarshal(body.Error, &str) == nil && str != "":
+			return str
+		case body.Message != "":
+			return body.Message
+		}
+	}
+	return strings.TrimSpace(e.Body)
+}
+
+// RequestTooLargeError means the model server refused a request because of its
+// size: it answered 413, or it closed the connection while a large body was
+// still being sent (servers that check Content-Length do this when the client
+// doesn't wait for 100-continue). Cause is the *StatusError or transport error.
+type RequestTooLargeError struct {
+	Bytes int
+	Cause error
+}
+
+func (e *RequestTooLargeError) Error() string {
+	var se *StatusError
+	if errors.As(e.Cause, &se) {
+		return fmt.Sprintf("model server rejected a %s request as too large: %v", FormatBytes(e.Bytes), e.Cause)
+	}
+	return fmt.Sprintf("model server closed the connection while receiving a %s request (probably larger than it accepts): %v", FormatBytes(e.Bytes), e.Cause)
+}
+
+func (e *RequestTooLargeError) Unwrap() error { return e.Cause }
+
+// FormatBytes renders a byte count as e.g. "8.4 MB" (decimal units).
+func FormatBytes(n int) string {
+	switch {
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.1f MB", float64(n)/1e6)
+	case n >= 1_000:
+		return fmt.Sprintf("%.0f KB", float64(n)/1e3)
+	default:
+		return fmt.Sprintf("%d bytes", n)
+	}
+}
+
+// expectContinueBytes is the body size above which requests send
+// "Expect: 100-continue". The server can then refuse an oversized request
+// (413) before the body is uploaded, instead of cutting the connection
+// mid-upload, which surfaces only as "broken pipe". It needs the transport's
+// ExpectContinueTimeout set (see server.New); without it Go sends the body at
+// once, as before. Only large bodies (in practice, ones carrying images) pay
+// the extra round trip.
+const expectContinueBytes = 1 << 20
 
 // Transient reports whether the status is worth retrying: any 5xx, plus the two
 // 4xx codes that mean "try again" rather than "this request is wrong".
@@ -198,6 +265,9 @@ func (p *httpProvider) Stream(ctx context.Context, req Request, h Handler) (Comp
 	if p.accountID != "" {
 		hreq.Header.Set("chatgpt-account-id", p.accountID)
 	}
+	if len(payload) > expectContinueBytes {
+		hreq.Header.Set("Expect", "100-continue")
+	}
 	// The Codex backend only engages prompt caching when a stable session-id
 	// header is present (the body prompt_cache_key alone is not enough — verified
 	// against the live endpoint). The header name is "session-id" (hyphen), matching
@@ -229,6 +299,9 @@ func (p *httpProvider) Stream(ctx context.Context, req Request, h Handler) (Comp
 	if err != nil {
 		writeWireError(transcript, err)
 		wrapped := fmt.Errorf("model request failed: %w", err)
+		if len(payload) > expectContinueBytes && (errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)) {
+			wrapped = &RequestTooLargeError{Bytes: len(payload), Cause: wrapped}
+		}
 		flushOnError(wrapped)
 		return Completion{}, wrapped
 	}
@@ -241,6 +314,9 @@ func (p *httpProvider) Stream(ctx context.Context, req Request, h Handler) (Comp
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		writeWireEnd(transcript)
 		wrapped := error(&StatusError{Status: resp.StatusCode, Body: fmt.Sprintf("%.300s", respBody)})
+		if resp.StatusCode == http.StatusRequestEntityTooLarge {
+			wrapped = &RequestTooLargeError{Bytes: len(payload), Cause: wrapped}
+		}
 		flushOnError(wrapped)
 		return Completion{}, wrapped
 	}

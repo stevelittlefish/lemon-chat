@@ -366,7 +366,10 @@ func (loop *messageToolLoop) run() (string, string, *store.MessageStats, bool) {
 			return "", "", nil, false
 		}
 		if !loop.committed() {
-			writeError(loop.writer, http.StatusBadGateway, "model unreachable")
+			if err != nil {
+				log.Printf("messages: model request failed for conv %d model=%q: %v", loop.conversationID, loop.request.Model, err)
+			}
+			writeError(loop.writer, http.StatusBadGateway, modelFailureText(err))
 			return "", "", nil, false
 		}
 
@@ -986,6 +989,28 @@ func (s *Server) handleGetMessageContext(w http.ResponseWriter, r *http.Request)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"messages": chatMsgs})
+}
+
+// modelFailureText is the user-facing reason a model request failed before any
+// response streamed: the server's own message when it gave one, a plain
+// explanation for an oversized request, else "model unreachable".
+func modelFailureText(err error) string {
+	var tooLarge *llm.RequestTooLargeError
+	if errors.As(err, &tooLarge) {
+		return fmt.Sprintf("the model server refused the request as too large (%s); images in the conversation are the usual cause, so try a new chat or fewer images", llm.FormatBytes(tooLarge.Bytes))
+	}
+	var se *llm.StatusError
+	if errors.As(err, &se) {
+		msg := se.Message()
+		if r := []rune(msg); len(r) > 200 {
+			msg = string(r[:200]) + "…"
+		}
+		if msg == "" {
+			return fmt.Sprintf("model server returned HTTP %d", se.Status)
+		}
+		return fmt.Sprintf("model server returned HTTP %d: %s", se.Status, msg)
+	}
+	return "model unreachable"
 }
 
 func writeSSEError(w io.Writer, msg string) {

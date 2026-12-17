@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -65,5 +66,18 @@ func TestBuildChatMsgsOmitsStoredReasoning(t *testing.T) {
 	raw, _ := json.Marshal(msgs)
 	if strings.Contains(string(raw), "PRIVATE-THOUGHT") || strings.Contains(string(raw), "reasoning") {
 		t.Fatalf("reasoning leaked into model input: %s", raw)
+	}
+}
+
+func TestModelFailureText(t *testing.T) {
+	tooLarge := &llm.RequestTooLargeError{Bytes: 9_400_000, Cause: &llm.StatusError{Status: 413, Body: `{"error":{"message":"request body is too large"}}`}}
+	if got := modelFailureText(fmt.Errorf("wrapped: %w", tooLarge)); !strings.Contains(got, "too large (9.4 MB)") {
+		t.Errorf("too large: %q", got)
+	}
+	if got := modelFailureText(&llm.StatusError{Status: 404, Body: `{"error":{"message":"model not found"}}`}); got != "model server returned HTTP 404: model not found" {
+		t.Errorf("status: %q", got)
+	}
+	if got := modelFailureText(fmt.Errorf("dial tcp: connection refused")); got != "model unreachable" {
+		t.Errorf("transport: %q", got)
 	}
 }
