@@ -1196,6 +1196,19 @@ function getCtxModal() {
   eyebrow.className = 'md-modal-eyebrow';
   eyebrow.textContent = 'LLM context';
 
+  // Reasoning is not part of the model input, but it is handy in an export.
+  const reasoningLabel = document.createElement('label');
+  reasoningLabel.className = 'ctx-reasoning-toggle';
+  const reasoningBox = document.createElement('input');
+  reasoningBox.type = 'checkbox';
+  reasoningBox.checked = localStorage.getItem('ctxIncludeReasoning') === '1';
+  reasoningBox.addEventListener('change', () => {
+    localStorage.setItem('ctxIncludeReasoning', reasoningBox.checked ? '1' : '0');
+    renderCtxMessages();
+  });
+  reasoningLabel.appendChild(reasoningBox);
+  reasoningLabel.appendChild(document.createTextNode('Include reasoning'));
+
   const actions = document.createElement('div');
   actions.className = 'md-modal-actions';
 
@@ -1206,7 +1219,7 @@ function getCtxModal() {
   copyBtn.appendChild(copyLabel);
   copyBtn.addEventListener('click', async () => {
     if (!_ctxModal?._messages) return;
-    await copyToClipboard(JSON.stringify(_ctxModal._messages, null, 2));
+    await copyToClipboard(JSON.stringify(ctxExportMessages(), null, 2));
     copyLabel.textContent = 'Copied';
     setTimeout(() => { copyLabel.textContent = 'Copy JSON'; }, 1500);
   });
@@ -1216,7 +1229,7 @@ function getCtxModal() {
   downloadBtn.textContent = 'Download JSON';
   downloadBtn.addEventListener('click', () => {
     if (!_ctxModal?._messages) return;
-    const blob = new Blob([JSON.stringify(_ctxModal._messages, null, 2)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify(ctxExportMessages(), null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -1231,6 +1244,7 @@ function getCtxModal() {
   closeBtn.innerHTML = icon('x', 14);
   closeBtn.addEventListener('click', close);
 
+  actions.appendChild(reasoningLabel);
   actions.appendChild(copyBtn);
   actions.appendChild(downloadBtn);
   actions.appendChild(closeBtn);
@@ -1243,8 +1257,67 @@ function getCtxModal() {
   dialog.appendChild(head);
   dialog.appendChild(body);
 
-  _ctxModal = { overlay, open, close, body, _messages: null };
+  _ctxModal = { overlay, open, close, body, reasoningBox, _messages: null, _reasoning: [] };
   return _ctxModal;
+}
+
+// ctxExportMessages returns the context messages, with each assistant turn's
+// stored reasoning merged in as a "reasoning" field when the toggle is on.
+function ctxExportMessages() {
+  const modal = _ctxModal;
+  if (!modal.reasoningBox.checked) return modal._messages;
+  return modal._messages.map((msg, i) => {
+    const reasoning = modal._reasoning[i];
+    if (!reasoning) return msg;
+    const { role, ...rest } = msg;
+    return { role, reasoning, ...rest };
+  });
+}
+
+function renderCtxMessages() {
+  const modal = _ctxModal;
+  if (!modal?._messages) return;
+  const showReasoning = modal.reasoningBox.checked;
+  modal.body.innerHTML = '';
+  modal._messages.forEach((msg, i) => {
+    const block = document.createElement('div');
+    block.className = 'ctx-msg-block';
+
+    const roleEl = document.createElement('div');
+    roleEl.className = 'ctx-msg-role';
+    let roleLabel = msg.role;
+    if (msg.tool_call_id) roleLabel += ` (id: ${msg.tool_call_id})`;
+    roleEl.textContent = roleLabel;
+    block.appendChild(roleEl);
+
+    const reasoning = modal._reasoning[i];
+    if (showReasoning && reasoning) {
+      const pre = document.createElement('pre');
+      pre.className = 'ctx-msg-content ctx-msg-reasoning';
+      pre.textContent = reasoning;
+      block.appendChild(pre);
+    }
+    if (msg.content) {
+      const pre = document.createElement('pre');
+      pre.className = 'ctx-msg-content';
+      pre.textContent = msg.content;
+      block.appendChild(pre);
+    }
+    if (msg.tool_calls) {
+      const pre = document.createElement('pre');
+      pre.className = 'ctx-msg-content';
+      pre.textContent = JSON.stringify(msg.tool_calls, null, 2);
+      block.appendChild(pre);
+    }
+    if (!msg.content && !msg.tool_calls) {
+      const pre = document.createElement('pre');
+      pre.className = 'ctx-msg-content';
+      pre.textContent = '';
+      block.appendChild(pre);
+    }
+
+    modal.body.appendChild(block);
+  });
 }
 
 async function openCtxModal(convId, msgId) {
@@ -1252,41 +1325,10 @@ async function openCtxModal(convId, msgId) {
   modal.body.innerHTML = '<p class="ctx-modal-loading">Loading…</p>';
   modal.open();
   try {
-    const { messages } = await msgApi.context(convId, msgId);
+    const { messages, reasoning } = await msgApi.context(convId, msgId);
     modal._messages = messages;
-    modal.body.innerHTML = '';
-    for (const msg of messages) {
-      const block = document.createElement('div');
-      block.className = 'ctx-msg-block';
-
-      const roleEl = document.createElement('div');
-      roleEl.className = 'ctx-msg-role';
-      let roleLabel = msg.role;
-      if (msg.tool_call_id) roleLabel += ` (id: ${msg.tool_call_id})`;
-      roleEl.textContent = roleLabel;
-      block.appendChild(roleEl);
-
-      if (msg.content) {
-        const pre = document.createElement('pre');
-        pre.className = 'ctx-msg-content';
-        pre.textContent = msg.content;
-        block.appendChild(pre);
-      }
-      if (msg.tool_calls) {
-        const pre = document.createElement('pre');
-        pre.className = 'ctx-msg-content';
-        pre.textContent = JSON.stringify(msg.tool_calls, null, 2);
-        block.appendChild(pre);
-      }
-      if (!msg.content && !msg.tool_calls) {
-        const pre = document.createElement('pre');
-        pre.className = 'ctx-msg-content';
-        pre.textContent = '';
-        block.appendChild(pre);
-      }
-
-      modal.body.appendChild(block);
-    }
+    modal._reasoning = reasoning || [];
+    renderCtxMessages();
   } catch (err) {
     modal.body.innerHTML = `<p class="ctx-modal-loading">Failed to load context: ${escapeHtml(err.message)}</p>`;
   }

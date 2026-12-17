@@ -28,6 +28,10 @@ type chatMsg struct {
 	// multimodal content array (text + image_url parts). Used for user messages
 	// that carry image attachments (vision input).
 	ContentParts []any `json:"-"`
+	// Reasoning is the stored thinking of an assistant turn. It is never
+	// marshalled, so it never reaches the model; the context preview reports
+	// it separately.
+	Reasoning string `json:"-"`
 }
 
 // MarshalJSON emits content as a multimodal array when ContentParts is set,
@@ -87,7 +91,7 @@ func buildChatMsgs(prefix []chatMsg, history []store.Message, imagesFor func(msg
 		if m.Role != "tool" {
 			flushViewed()
 		}
-		msg := chatMsg{Role: m.Role, Content: m.Content}
+		msg := chatMsg{Role: m.Role, Content: m.Content, Reasoning: m.Reasoning}
 		if m.ToolCalls != nil {
 			var tc []any
 			if json.Unmarshal([]byte(*m.ToolCalls), &tc) == nil {
@@ -988,7 +992,14 @@ func (s *Server) handleGetMessageContext(w http.ResponseWriter, r *http.Request)
 		chatMsgs = []chatMsg{}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"messages": chatMsgs})
+	// reasoning[i] is the stored thinking for messages[i] ("" when none). It
+	// is not part of the model input; the viewer can merge it in for export.
+	reasoning := make([]string, len(chatMsgs))
+	for i, m := range chatMsgs {
+		reasoning[i] = m.Reasoning
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"messages": chatMsgs, "reasoning": reasoning})
 }
 
 // modelFailureText is the user-facing reason a model request failed before any

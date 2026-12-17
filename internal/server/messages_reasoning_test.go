@@ -81,3 +81,16 @@ func TestModelFailureText(t *testing.T) {
 		t.Errorf("transport: %q", got)
 	}
 }
+
+// The context preview keeps reasoning out of the messages themselves but
+// reports it alongside, index-aligned, for the viewer's export toggle.
+func TestBuildChatMsgsCarriesReasoningUnmarshalled(t *testing.T) {
+	history := []store.Message{
+		{ID: 1, Role: "user", Content: "hi"},
+		{ID: 2, Role: "assistant", Content: "hello", Reasoning: "THOUGHT"},
+	}
+	msgs := buildChatMsgs([]chatMsg{{Role: "system", Content: "sys"}}, history, nil, nil)
+	if len(msgs) != 3 || msgs[2].Reasoning != "THOUGHT" || msgs[1].Reasoning != "" {
+		t.Fatalf("reasoning not carried: %+v", msgs)
+	}
+}

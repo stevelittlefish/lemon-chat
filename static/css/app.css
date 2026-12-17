@@ -1326,6 +1326,25 @@ html, body {
   background: var(--bg-sunken);
 }
 
+.ctx-reasoning-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-13);
+  color: var(--fg-muted, var(--fg-faint));
+  cursor: pointer;
+  user-select: none;
+  margin-right: var(--space-2);
+}
+
+.ctx-msg-reasoning {
+  color: var(--fg-faint);
+  font-style: italic;
+  border-left: 2px solid var(--border-soft);
+  padding-left: var(--space-3);
+  margin-bottom: var(--space-3) !important;
+}
+
 .ctx-modal-loading {
   margin: 0;
   padding: var(--space-4);
