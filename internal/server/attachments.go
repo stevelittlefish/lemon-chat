@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/base64"
 	"fmt"
 	"io"
 	"log"
@@ -90,16 +89,6 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 	}
 	log.Printf("Uploading attachment id=%d conversation_id=%d user_id=%d mime=%s bytes=%d", att.ID, convID, user.ID, ct, len(data))
 	writeJSON(w, http.StatusCreated, att)
-}
-
-// imageDataURL reads an image attachment from disk and returns a base64 data
-// URL suitable for a chat-completions image_url content part.
-func (s *Server) imageDataURL(att *store.Attachment) (string, error) {
-	data, err := os.ReadFile(filepath.Join(s.cfg.Server.DataDir, att.DiskPath))
-	if err != nil {
-		return "", err
-	}
-	return "data:" + att.MimeType + ";base64," + base64.StdEncoding.EncodeToString(data), nil
 }
 
 // uploadImagePartsByMessage returns, for a conversation, the image_url content
