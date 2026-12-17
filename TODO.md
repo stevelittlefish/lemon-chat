@@ -6,6 +6,17 @@ Completed work is archived in [`docs/archive/TODO-completed.md`](docs/archive/TO
 
 --
 
+## Next
+
+- [ ] **Redesign `fetch_url`: outline, sections and find instead of a model rewrite.** Must work well on Gemma 4 (vLLM, 64k context).
+  - *Current behaviour, tested on the Wikipedia Python article (~138,000 characters after stripping):* the tool keeps the first 50,000 characters and sends them through a hidden model call (`summariseHTML`, `internal/server/tools_web.go:361`) to rewrite as markdown. On Gemma this was very slow, mostly spent writing a ~2,000-token summary. Facts inside the kept part survived, but ~60% of the article was silently dropped: the "[truncated]" note went into the rewrite and was lost, so for a question past the cut-off the model answered "not mentioned" rather than "not read". About the first 20,700 characters were page junk (language list, navboxes, raw wiki markup) that `htmltext.Strip` kept, wasting ~40% of the budget. Truncation also slices bytes and can split a multi-byte character (`tools_web.go:74`, `:82`).
+  - *Rejected:* a goal-based helper call per fetch (every follow-up question about the same page feeds the whole page to Gemma again, and reading the page is the slow part).
+  - *Plan:* no hidden model call. The first fetch downloads, cleans and splits the page into sections (by headings, or numbered chunks when a page has none), keeps it server-side for the conversation, and returns only an outline: title, section names and sizes, first paragraph. The model then reads a named section, or uses find to get just the passages matching a term (like Ctrl+F). Follow-ups read another small piece instead of the whole page again, and the outline shows the model everything that exists, so it can't mistake "not read" for "not there". Same idea as `wikipedia_get_page`. Strip page junk before splitting. Keep `source: true` for raw HTML, in chunks.
+  - *Open:* how long to keep fetched pages and where (memory vs disk); handling messy pages with no headings; section size limits.
+  - **Needs plenty of experimenting and thorough testing before it's considered done:** the Python article questions (3.0 release date ~char 23,900; walrus operator ~36,300; CPython's C standard ~52,300, past the old cut-off), the Lemon article (under the old cap), pages without headings (forums, badly structured sites), and very long pages, on both Gemma and `gpt-sol`, checking speed and that the model doesn't answer from memory when it hasn't read the section.
+  - *Also seen on Qwen3.8 Flash Next (ai3, Strix Halo), 2026-12-17:* two fetches in one turn took ~2–3 minutes, nearly all spent generating the two rewrites (ai3 generates ~60 tok/s, reads prompts ~1,400 tok/s; tool calls run one after another). Worse, `htmltext.Strip` drops every `<a href>`, so link targets in the rewrite are made up: on the tModLoader wiki page the .NET SDK, "Renaming a mod", source documentation and Visual Studio links all pointed somewhere the page doesn't (the Discord link became `#`), and the invented .NET link went into the reply to the user. The new version must keep real link targets (resolved against the final URL). Test pages: https://steamcommunity.com/sharedfiles/filedetails/?id=3482218965 and https://github.com/tModLoader/tModLoader/wiki/Basic-tModLoader-Modding-Guide (check `discord.gg/tmodloader` and the `#net-sdk` link survive).
+  - *Parsing:* regexes can't recover headings, links and tables reliably; proposed adding `golang.org/x/net/html` (pulls newer `x/crypto` and `x/sys`). Not yet agreed.
+
 ## Memory and tools
 
 Raised by conversation 102, where the general assistant's opening `note_list` dumped every adventure note (with spoilers) to find `u.memories`. Notes were built for the choose-your-own-adventure games and later repurposed as memory; the games are no longer used, and the notes feature has now been removed.
@@ -22,7 +33,7 @@ Raised by conversation 102, where the general assistant's opening `note_list` du
 - [x] **Review every tool: keep, change or remove.** Reviewed one by one; outcome per tool:
   - `get_time` — **keep as is (decided).** Not moving the date into the system prompt: it breaks prompt caching, and models ignore it in long conversations.
   - `searxng` — **keep (decided); description improved** to say results are snippets and to read pages with `fetch_url` before relying on them. Name and ID unchanged.
-  - `fetch_url` — **keep, redesign (decided).** See the fetch_url item below.
+  - `fetch_url` — **keep, redesign (decided).** See the fetch_url item under Next.
   - `wikipedia_search` / `wikipedia_get_page` — **keep as is (decided).** Outline-then-section reading works well; measured sections were a sensible size for Gemma (largest seen ~20,700 characters).
   - `create_document` — **keep as is (decided).**
   - `generate_image` / `view_image` — **keep as is (decided).**
@@ -30,12 +41,6 @@ Raised by conversation 102, where the general assistant's opening `note_list` du
   - `world_state` / `state_*` — **keep as is (decided).** Opt-in; useful for any game or tracker within a conversation, not only the adventures.
   - `note_to_self` — **keep as is (decided).** Essential for games: the model commits to hidden outcomes before narrating, so it can't cheat, and the user can check afterwards via View LLM context. Not part of the notes feature (no-op executor, `tools_state_notes.go:71`; doesn't use the `note` table).
   - `notes` / `note_*` — **removed (decided and done).**
-- [ ] **Redesign `fetch_url`: outline, sections and find instead of a model rewrite.** Must work well on Gemma 4 (vLLM, 64k context).
-  - *Current behaviour, tested on the Wikipedia Python article (~138,000 characters after stripping):* the tool keeps the first 50,000 characters and sends them through a hidden model call (`summariseHTML`, `internal/server/tools_web.go:361`) to rewrite as markdown. On Gemma this was very slow, mostly spent writing a ~2,000-token summary. Facts inside the kept part survived, but ~60% of the article was silently dropped: the "[truncated]" note went into the rewrite and was lost, so for a question past the cut-off the model answered "not mentioned" rather than "not read". About the first 20,700 characters were page junk (language list, navboxes, raw wiki markup) that `htmltext.Strip` kept, wasting ~40% of the budget. Truncation also slices bytes and can split a multi-byte character (`tools_web.go:74`, `:82`).
-  - *Rejected:* a goal-based helper call per fetch (every follow-up question about the same page feeds the whole page to Gemma again, and reading the page is the slow part).
-  - *Plan:* no hidden model call. The first fetch downloads, cleans and splits the page into sections (by headings, or numbered chunks when a page has none), keeps it server-side for the conversation, and returns only an outline: title, section names and sizes, first paragraph. The model then reads a named section, or uses find to get just the passages matching a term (like Ctrl+F). Follow-ups read another small piece instead of the whole page again, and the outline shows the model everything that exists, so it can't mistake "not read" for "not there". Same idea as `wikipedia_get_page`. Strip page junk before splitting. Keep `source: true` for raw HTML, in chunks.
-  - *Open:* how long to keep fetched pages and where (memory vs disk); handling messy pages with no headings; section size limits.
-  - **Needs plenty of experimenting and thorough testing before it's considered done:** the Python article questions (3.0 release date ~char 23,900; walrus operator ~36,300; CPython's C standard ~52,300, past the old cut-off), the Lemon article (under the old cap), pages without headings (forums, badly structured sites), and very long pages, on both Gemma and `gpt-sol`, checking speed and that the model doesn't answer from memory when it hasn't read the section.
 
 ## Handoff (backlog)
 
