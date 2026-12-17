@@ -1197,7 +1197,7 @@ function getCtxModal() {
   eyebrow.textContent = 'LLM context';
 
   // Reasoning is usually not part of the model input, but it is handy in an
-  // export. For preserve_reasoning models it is sent, so the toggle is hidden.
+  // export. For models that preserve reasoning it is sent, so the toggle is hidden.
   const reasoningLabel = document.createElement('label');
   reasoningLabel.className = 'ctx-reasoning-toggle';
   const reasoningBox = document.createElement('input');

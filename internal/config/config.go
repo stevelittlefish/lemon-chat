@@ -167,10 +167,11 @@ type Model struct {
 	// restricted = false to open one cheap model on an otherwise paid server.
 	Restricted *bool `toml:"restricted"`
 	// PreserveReasoning sends each assistant turn's stored reasoning back to
-	// the model as reasoning_content, for models whose chat template expects
-	// to see their earlier thinking (e.g. Qwen3.8, preserve_thinking). Off by
-	// default: reasoning is display-only. Chat-completions servers only.
-	PreserveReasoning bool `toml:"preserve_reasoning"`
+	// the model as reasoning_content, which modern reasoning models' chat
+	// templates expect (and others ignore). Omitted means on; set false to
+	// keep reasoning display-only for this model. Never applies on Responses
+	// servers, which don't accept it; use ModelPreservesReasoning to resolve.
+	PreserveReasoning *bool `toml:"preserve_reasoning"`
 }
 
 // ProviderID returns the model ID sent to the provider: ID, or Name if unset.
@@ -335,7 +336,7 @@ func (c *Config) Validate() error {
 		if !ok {
 			return fmt.Errorf("config: model %q references unknown model_server %q", m.Name, m.ModelServer)
 		}
-		if m.PreserveReasoning && api == APIResponses {
+		if m.PreserveReasoning != nil && *m.PreserveReasoning && api == APIResponses {
 			return fmt.Errorf("config: model %q sets preserve_reasoning, but its model_server %q uses api = %q, which does not accept reasoning back", m.Name, m.ModelServer, APIResponses)
 		}
 	}
@@ -353,6 +354,25 @@ func (c *Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+// ModelPreservesReasoning reports whether the named model gets its earlier
+// reasoning sent back: preserve_reasoning when set, otherwise true, except on
+// Responses servers (never). An unknown model gets false.
+func (c *Config) ModelPreservesReasoning(name string) bool {
+	m := c.ModelByName(name)
+	if m == nil {
+		return false
+	}
+	for _, s := range c.ModelServers {
+		if s.Name == m.ModelServer && s.UsesResponses() {
+			return false
+		}
+	}
+	if m.PreserveReasoning != nil {
+		return *m.PreserveReasoning
+	}
+	return true
 }
 
 // ModelByName returns the configured model with the given name, or nil.

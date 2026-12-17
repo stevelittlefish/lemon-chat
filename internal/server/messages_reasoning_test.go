@@ -12,7 +12,7 @@ import (
 )
 
 // Reasoning is streamed to the client and stored on each assistant row, but
-// never sent back to the model on a later turn (unless preserve_reasoning).
+// never sent back to the model on a later turn when preserve_reasoning is off.
 func TestToolLoopStreamsAndStoresReasoningWithoutReplayingIt(t *testing.T) {
 	tool := toolTurn("a")
 	tool.comp.Thinking = "FIRST-THOUGHT"

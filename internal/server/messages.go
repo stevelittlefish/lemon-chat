@@ -30,7 +30,7 @@ type chatMsg struct {
 	ContentParts []any `json:"-"`
 	// Reasoning is the stored thinking of an assistant turn. It is
 	// marshalled (as reasoning_content) only when SendReasoning is set, which
-	// happens for models configured with preserve_reasoning; otherwise it never
+	// happens for models that preserve reasoning (the default); otherwise it never
 	// reaches the model and the context preview reports it separately.
 	Reasoning     string `json:"-"`
 	SendReasoning bool   `json:"-"`
@@ -75,7 +75,7 @@ func userContentParts(text string, images []any) []any {
 }
 
 // sendReasoning marks every assistant message to carry its stored reasoning
-// back to the model. Only for models with preserve_reasoning.
+// back to the model. Only for models that preserve reasoning.
 func sendReasoning(msgs []chatMsg) {
 	for i := range msgs {
 		if msgs[i].Role == "assistant" {
@@ -84,11 +84,10 @@ func sendReasoning(msgs []chatMsg) {
 	}
 }
 
-// modelPreservesReasoning reports whether the named model is configured with
-// preserve_reasoning, i.e. gets its earlier reasoning sent back.
+// modelPreservesReasoning reports whether the named model gets its earlier
+// reasoning sent back (preserve_reasoning, on by default).
 func (s *Server) modelPreservesReasoning(name string) bool {
-	m := s.cfg.ModelByName(name)
-	return m != nil && m.PreserveReasoning
+	return s.cfg.ModelPreservesReasoning(name)
 }
 
 // buildChatMsgs assembles the LLM message payload from an optional prefix
