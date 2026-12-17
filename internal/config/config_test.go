@@ -147,3 +147,17 @@ func TestValidateRejectsDuplicateModelNames(t *testing.T) {
 		t.Fatalf("shared id rejected: %v", err)
 	}
 }
+
+func TestValidatePreserveReasoningNeedsChatCompletions(t *testing.T) {
+	cfg := &Config{
+		ModelServers: []ModelServer{{Name: "local"}, {Name: "codex", API: APIResponses}},
+		Models:       []Model{{Name: "qwen", ModelServer: "local", PreserveReasoning: true}},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("preserve_reasoning on a chat-completions server rejected: %v", err)
+	}
+	cfg.Models[0].ModelServer = "codex"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected an error for preserve_reasoning on a responses server")
+	}
+}

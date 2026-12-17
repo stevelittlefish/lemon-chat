@@ -1337,6 +1337,10 @@ html, body {
   margin-right: var(--space-2);
 }
 
+.ctx-reasoning-toggle[hidden] {
+  display: none;
+}
+
 .ctx-msg-reasoning {
   color: var(--fg-faint);
   font-style: italic;

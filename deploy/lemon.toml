@@ -190,6 +190,9 @@ display_name = "Qwen3.8 Flash Next"
 model_server = "ai3"
 vision       = true
 modes        = ["chat"]
+# Qwen3.8 expects to see its earlier thinking; without it, it loses track of
+# its plans between tool rounds.
+preserve_reasoning = true
 
 [[model]]
 name         = "gemma4-31b-base"

@@ -28,10 +28,12 @@ type chatMsg struct {
 	// multimodal content array (text + image_url parts). Used for user messages
 	// that carry image attachments (vision input).
 	ContentParts []any `json:"-"`
-	// Reasoning is the stored thinking of an assistant turn. It is never
-	// marshalled, so it never reaches the model; the context preview reports
-	// it separately.
-	Reasoning string `json:"-"`
+	// Reasoning is the stored thinking of an assistant turn. It is
+	// marshalled (as reasoning_content) only when SendReasoning is set, which
+	// happens for models configured with preserve_reasoning; otherwise it never
+	// reaches the model and the context preview reports it separately.
+	Reasoning     string `json:"-"`
+	SendReasoning bool   `json:"-"`
 }
 
 // MarshalJSON emits content as a multimodal array when ContentParts is set,
@@ -51,6 +53,9 @@ func (m chatMsg) MarshalJSON() ([]byte, error) {
 	if m.ToolCallID != "" {
 		out["tool_call_id"] = m.ToolCallID
 	}
+	if m.SendReasoning && m.Reasoning != "" {
+		out["reasoning_content"] = m.Reasoning
+	}
 	return json.Marshal(out)
 }
 
@@ -67,6 +72,23 @@ func userContentParts(text string, images []any) []any {
 		parts = append(parts, map[string]any{"type": "text", "text": text})
 	}
 	return append(parts, images...)
+}
+
+// sendReasoning marks every assistant message to carry its stored reasoning
+// back to the model. Only for models with preserve_reasoning.
+func sendReasoning(msgs []chatMsg) {
+	for i := range msgs {
+		if msgs[i].Role == "assistant" {
+			msgs[i].SendReasoning = true
+		}
+	}
+}
+
+// modelPreservesReasoning reports whether the named model is configured with
+// preserve_reasoning, i.e. gets its earlier reasoning sent back.
+func (s *Server) modelPreservesReasoning(name string) bool {
+	m := s.cfg.ModelByName(name)
+	return m != nil && m.PreserveReasoning
 }
 
 // buildChatMsgs assembles the LLM message payload from an optional prefix
@@ -321,6 +343,9 @@ type messageToolLoop struct {
 	// viewedImage loads images requested with view_image; nil when the model
 	// has no vision support.
 	viewedImage func(attID int64) any
+	// preserveReasoning sends each assistant turn's reasoning back to the
+	// model (preserve_reasoning in the model's config).
+	preserveReasoning bool
 }
 
 // run streams model turns and executes requested tools until the model returns
@@ -450,9 +475,8 @@ func (loop *messageToolLoop) run() (string, string, *store.MessageStats, bool) {
 }
 
 // persistToolCall stores an assistant turn that requested tools, with its
-// reasoning, and adds it to the outgoing history. The reasoning is stored for
-// display only: the chatMsg sent back to the model carries content and tool
-// calls but never the reasoning.
+// reasoning, and adds it to the outgoing history. The reasoning goes back to
+// the model only when preserveReasoning is set; otherwise it is display-only.
 func (loop *messageToolLoop) persistToolCall(content, reasoning string, toolCalls []llm.ToolCall) {
 	type toolCallRecord struct {
 		ID       string `json:"id"`
@@ -477,7 +501,7 @@ func (loop *messageToolLoop) persistToolCall(content, reasoning string, toolCall
 	}
 	var calls []any
 	json.Unmarshal(toolCallsJSON, &calls) //nolint:errcheck
-	loop.messages = append(loop.messages, chatMsg{Role: "assistant", Content: content, ToolCalls: calls})
+	loop.messages = append(loop.messages, chatMsg{Role: "assistant", Content: content, ToolCalls: calls, Reasoning: reasoning, SendReasoning: loop.preserveReasoning})
 }
 
 func (loop *messageToolLoop) executeTool(tc llm.ToolCall) string {
@@ -719,6 +743,10 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		viewedImage = s.viewedImagePart(convID)
 	}
 	chatMsgs = buildChatMsgs(chatMsgs, history, func(id int64) []any { return imagesByMsg[id] }, viewedImage)
+	preserveReasoning := s.modelPreservesReasoning(modelName)
+	if preserveReasoning {
+		sendReasoning(chatMsgs)
+	}
 	userMsg := chatMsg{Role: "user", Content: req.Content}
 	if len(newImageParts) > 0 {
 		userMsg.ContentParts = userContentParts(req.Content, newImageParts)
@@ -848,23 +876,24 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	toolLoop := messageToolLoop{
-		server:          s,
-		ctx:             ctx,
-		writer:          w,
-		flusher:         flusher,
-		provider:        provider,
-		request:         llm.Request{Model: s.cfg.ProviderModelID(modelName), Tools: toolsArg, CacheKey: fmt.Sprintf("lemon-conv-%d", convID)},
-		messages:        chatMsgs,
-		wireLog:         tokenLog,
-		onStart:         commit,
-		committed:       func() bool { return committed },
-		persistError:    func() error { return persistErr },
-		conversationID:  convID,
-		assistantName:   assistantName,
-		characterID:     usedCharacterID,
-		maxLoops:        s.cfg.Server.MaxToolLoops,
-		responseStarted: &startTime,
-		viewedImage:     viewedImage,
+		server:            s,
+		ctx:               ctx,
+		writer:            w,
+		flusher:           flusher,
+		provider:          provider,
+		request:           llm.Request{Model: s.cfg.ProviderModelID(modelName), Tools: toolsArg, CacheKey: fmt.Sprintf("lemon-conv-%d", convID)},
+		messages:          chatMsgs,
+		wireLog:           tokenLog,
+		onStart:           commit,
+		committed:         func() bool { return committed },
+		persistError:      func() error { return persistErr },
+		conversationID:    convID,
+		assistantName:     assistantName,
+		characterID:       usedCharacterID,
+		maxLoops:          s.cfg.Server.MaxToolLoops,
+		responseStarted:   &startTime,
+		viewedImage:       viewedImage,
+		preserveReasoning: preserveReasoning,
 		toolContext: ToolContext{
 			ModelName:       s.cfg.ProviderModelID(modelName),
 			ModelVision:     modelVision,
@@ -991,15 +1020,21 @@ func (s *Server) handleGetMessageContext(w http.ResponseWriter, r *http.Request)
 	if chatMsgs == nil {
 		chatMsgs = []chatMsg{}
 	}
+	reasoningSent := s.modelPreservesReasoning(modelName)
+	if reasoningSent {
+		sendReasoning(chatMsgs)
+	}
 
-	// reasoning[i] is the stored thinking for messages[i] ("" when none). It
-	// is not part of the model input; the viewer can merge it in for export.
+	// reasoning[i] is the stored thinking for messages[i] ("" when none).
+	// Normally it is not part of the model input and the viewer can merge it
+	// in for export; with reasoning_sent the messages already carry it as
+	// reasoning_content.
 	reasoning := make([]string, len(chatMsgs))
 	for i, m := range chatMsgs {
 		reasoning[i] = m.Reasoning
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"messages": chatMsgs, "reasoning": reasoning})
+	writeJSON(w, http.StatusOK, map[string]any{"messages": chatMsgs, "reasoning": reasoning, "reasoning_sent": reasoningSent})
 }
 
 // modelFailureText is the user-facing reason a model request failed before any

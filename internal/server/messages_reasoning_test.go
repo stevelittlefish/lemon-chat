@@ -12,7 +12,7 @@ import (
 )
 
 // Reasoning is streamed to the client and stored on each assistant row, but
-// never sent back to the model on a later turn.
+// never sent back to the model on a later turn (unless preserve_reasoning).
 func TestToolLoopStreamsAndStoresReasoningWithoutReplayingIt(t *testing.T) {
 	tool := toolTurn("a")
 	tool.comp.Thinking = "FIRST-THOUGHT"
@@ -66,6 +66,47 @@ func TestBuildChatMsgsOmitsStoredReasoning(t *testing.T) {
 	raw, _ := json.Marshal(msgs)
 	if strings.Contains(string(raw), "PRIVATE-THOUGHT") || strings.Contains(string(raw), "reasoning") {
 		t.Fatalf("reasoning leaked into model input: %s", raw)
+	}
+}
+
+// With preserve_reasoning, a tool round's reasoning goes back to the model as
+// reasoning_content on the next round.
+func TestToolLoopReplaysReasoningWhenPreserved(t *testing.T) {
+	tool := toolTurn("a")
+	tool.comp.Thinking = "FIRST-THOUGHT"
+	p := &fakeProvider{turns: []fakeTurn{
+		tool,
+		{comp: llm.Completion{Content: "answer", FinishReason: "stop"}},
+	}}
+	loop, _ := newTestToolLoop(t, context.Background(), p, 5)
+	loop.preserveReasoning = true
+
+	if _, _, _, ok := loop.run(); !ok {
+		t.Fatal("run failed")
+	}
+	if len(p.sent) != 2 {
+		t.Fatalf("turns sent = %d, want 2", len(p.sent))
+	}
+	sent, _ := json.Marshal(p.sent[1])
+	if !strings.Contains(string(sent), `"reasoning_content":"FIRST-THOUGHT"`) {
+		t.Fatalf("reasoning not replayed to the model: %s", sent)
+	}
+}
+
+func TestSendReasoningMarshalsAssistantReasoning(t *testing.T) {
+	history := []store.Message{
+		{ID: 1, Role: "user", Content: "hi"},
+		{ID: 2, Role: "assistant", Content: "hello", Reasoning: "KEPT-THOUGHT"},
+		{ID: 3, Role: "assistant", Content: "no thinking here"},
+	}
+	msgs := buildChatMsgs(nil, history, func(int64) []any { return nil }, nil)
+	sendReasoning(msgs)
+	raw, _ := json.Marshal(msgs)
+	if got := strings.Count(string(raw), "reasoning_content"); got != 1 {
+		t.Fatalf("reasoning_content appears %d times, want 1: %s", got, raw)
+	}
+	if !strings.Contains(string(raw), `{"content":"hello","reasoning_content":"KEPT-THOUGHT","role":"assistant"}`) {
+		t.Fatalf("assistant reasoning not marshalled: %s", raw)
 	}
 }
 

@@ -86,6 +86,7 @@ model_server = "local"
 # modes = ["chat", "complete"]   # omit to allow in both; restrict with ["chat"] or ["complete"]; use [] to hide from both pickers (still usable for research)
 # vision = true                  # set for models that accept image input; enables the composer's image-attach control for this model
 # restricted = false             # overrides the server's restricted flag, e.g. to open one cheap model on a paid server
+# preserve_reasoning = true      # send the model its earlier reasoning back (reasoning_content); for models trained to see it, e.g. Qwen3.8. Chat-completions servers only
 
 [[model]]
 name         = "mistralai/Mistral-7B-Instruct-v0.3"
