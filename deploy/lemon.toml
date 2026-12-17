@@ -188,6 +188,7 @@ name         = "qwen-flash-next"
 id           = "flash-next"
 display_name = "Qwen3.8 Flash Next"
 model_server = "ai3"
+vision       = true
 modes        = ["chat"]
 
 [[model]]
