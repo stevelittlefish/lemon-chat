@@ -32,7 +32,15 @@ type responsesRequest struct {
 	ToolChoice        string          `json:"tool_choice,omitempty"`
 	ParallelToolCalls bool            `json:"parallel_tool_calls,omitempty"`
 	PromptCacheKey    string          `json:"prompt_cache_key,omitempty"`
-	Include           []string        `json:"include,omitempty"`
+	Reasoning         *reasoningParam `json:"reasoning,omitempty"`
+}
+
+// reasoningParam asks a reasoning model for a readable summary of its thinking,
+// streamed as response.reasoning_summary_text.delta events. The encrypted
+// reasoning blob (include: reasoning.encrypted_content) is deliberately not
+// requested: lemon-chat never sends reasoning back to the model.
+type reasoningParam struct {
+	Summary string `json:"summary"`
 }
 
 type responsesTool struct {
@@ -61,7 +69,7 @@ func BuildResponsesBody(model string, messages any, tools any, extra map[string]
 		Stream:       stream,
 		Instructions: instructions,
 		Input:        input,
-		Include:      []string{"reasoning.encrypted_content"},
+		Reasoning:    &reasoningParam{Summary: "auto"},
 	}
 	if k, ok := extra["prompt_cache_key"].(string); ok {
 		req.PromptCacheKey = k
@@ -206,6 +214,7 @@ type responsesConverter struct {
 	argsSent      map[int]bool
 	nextTool      int
 	sawToolCall   bool
+	sawReasoning  bool // a reasoning delta has been forwarded (separates summary parts)
 	finishWritten bool
 	events        int // upstream events observed (diagnostics)
 	bytes         int // upstream data bytes observed (diagnostics)
@@ -328,6 +337,19 @@ func (c *responsesConverter) onEvent(data string) error {
 				"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": ev.Delta}}},
 			})
 		}
+	case "response.reasoning_summary_part.added":
+		// Each summary part is a separate paragraph; the deltas carry no
+		// separator of their own.
+		if c.sawReasoning {
+			return c.writeReasoning("\n\n")
+		}
+	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
+		// Summaries come from OpenAI reasoning models; raw reasoning_text
+		// from open-weight models behind a Responses server.
+		if ev.Delta != "" {
+			c.sawReasoning = true
+			return c.writeReasoning(ev.Delta)
+		}
 	case "response.function_call_arguments.delta":
 		if k, ok := c.toolIndex[ev.OutputIndex]; ok && ev.Delta != "" {
 			c.argsSent[k] = true
@@ -339,6 +361,14 @@ func (c *responsesConverter) onEvent(data string) error {
 		return fmt.Errorf("responses: stream error: %s", ev.errorDetail())
 	}
 	return nil
+}
+
+// writeReasoning forwards a reasoning delta as the chat-completions
+// delta.reasoning_content field, which the stream parser hands to OnThinking.
+func (c *responsesConverter) writeReasoning(delta string) error {
+	return c.writeChunk(map[string]any{
+		"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"reasoning_content": delta}}},
+	})
 }
 
 // functionCallItem is the item of a function_call output event.
@@ -394,7 +424,7 @@ func (c *responsesConverter) writeToolArgs(k int, args string) error {
 }
 
 // finish emits the terminal chat-completions frame carrying finish_reason and
-// usage. Reasoning deltas are intentionally not forwarded as content.
+// usage. Reasoning is forwarded as reasoning_content, never as content.
 func (c *responsesConverter) finish(ev responsesEvent) error {
 	c.finishWritten = true
 	reason := "stop"

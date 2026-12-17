@@ -251,6 +251,8 @@ Characters can have a list of tools enabled. When a message is sent to a charact
 
 If a model stream fails partway through an answer, the partial text is saved and the client gets a non-fatal `warning` SSE event (shown as a note under the reply); tool calls from a broken stream are never run. A stream that fails before producing anything sends an `error` event. A user pressing stop saves the partial text silently.
 
+Reasoning ("thinking") from the model streams to the client as `thinking` SSE events and is stored in `message.reasoning` on each assistant row, for display only. It must never be sent back to the model: `buildChatMsgs` reads only content and tool calls, and any new code that builds model input from stored messages must leave `Reasoning` out.
+
 Tool declarations live in `toolRegistry` in `internal/server/tools_registry.go`; executor implementations are split across the `tools_*.go` files. To add a new selectable tool:
 
 1. Add one `toolRegistry` entry containing its model-facing schema, executor, display metadata, group, and order. Add a `Configure` hook there if availability depends on config.

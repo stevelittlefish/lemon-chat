@@ -259,10 +259,11 @@ func (s *Store) ForkConversation(sourceConvID, userID int64, untilMessageID int6
 		totalTimeMS      *int64
 		toolCalls        *string
 		toolCallID       *string
+		reasoning        string
 	}
 
 	rows, err := s.db.Query(
-		`SELECT id, role, content, name, character_id, prompt_tokens, completion_tokens, total_time_ms, tool_calls, tool_call_id
+		`SELECT id, role, content, name, character_id, prompt_tokens, completion_tokens, total_time_ms, tool_calls, tool_call_id, reasoning
 		 FROM message WHERE conversation_id = ? AND id <= ? ORDER BY created_at ASC, id ASC`,
 		sourceConvID, untilMessageID,
 	)
@@ -272,7 +273,7 @@ func (s *Store) ForkConversation(sourceConvID, userID int64, untilMessageID int6
 	var msgRows []msgRow
 	for rows.Next() {
 		var m msgRow
-		if err := rows.Scan(&m.id, &m.role, &m.content, &m.name, &m.charID, &m.promptTokens, &m.completionTokens, &m.totalTimeMS, &m.toolCalls, &m.toolCallID); err != nil {
+		if err := rows.Scan(&m.id, &m.role, &m.content, &m.name, &m.charID, &m.promptTokens, &m.completionTokens, &m.totalTimeMS, &m.toolCalls, &m.toolCallID, &m.reasoning); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -343,9 +344,9 @@ func (s *Store) ForkConversation(sourceConvID, userID int64, untilMessageID int6
 	newMsgID := make(map[int64]int64, len(msgRows))
 	for _, m := range msgRows {
 		res, err := tx.Exec(
-			`INSERT INTO message (conversation_id, role, content, name, character_id, created_at, prompt_tokens, completion_tokens, total_time_ms, tool_calls, tool_call_id)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			newConv.ID, m.role, m.content, m.name, m.charID, t, m.promptTokens, m.completionTokens, m.totalTimeMS, m.toolCalls, m.toolCallID,
+			`INSERT INTO message (conversation_id, role, content, name, character_id, created_at, prompt_tokens, completion_tokens, total_time_ms, tool_calls, tool_call_id, reasoning)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			newConv.ID, m.role, m.content, m.name, m.charID, t, m.promptTokens, m.completionTokens, m.totalTimeMS, m.toolCalls, m.toolCallID, m.reasoning,
 		)
 		if err != nil {
 			return nil, err

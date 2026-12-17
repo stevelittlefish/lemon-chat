@@ -491,7 +491,8 @@ export function renderMessages(msgs) {
   const visible = [];
   for (const msg of msgs) {
     if (msg.role === 'tool') continue;
-    if (msg.role === 'assistant' && !msg.content && msg.tool_interactions?.length && visible.length > 0) {
+    // A turn with its own reasoning stays a separate bubble, as it streamed.
+    if (msg.role === 'assistant' && !msg.content && !msg.reasoning && msg.tool_interactions?.length && visible.length > 0) {
       const last = visible[visible.length - 1];
       if (last.role === 'assistant') {
         visible[visible.length - 1] = {
@@ -576,6 +577,9 @@ export function startStreaming() {
   let hasImages = false; // true once any inline image is committed
   let waitingEl = null; // typing indicator shown while a tool call is running after text has streamed
   let incompleteNote = null; // set when the model failed partway through this reply
+  let thinking = null; // lazy-created thinking block (buildThinkingEl controller)
+  let thinkingText = '';
+  let thinkingDirty = false; // thinkingText changed since the block was last rendered
 
   function showWaiting() {
     if (waitingEl) return;
@@ -596,8 +600,22 @@ export function startStreaming() {
   let renderFrame = 0;
   function renderStreaming() {
     renderFrame = 0;
-    contentEl.innerHTML = renderMarkdown(accumulated) || typingIndicatorHTML();
+    if (thinkingDirty) {
+      thinking.setText(thinkingText);
+      thinkingDirty = false;
+    }
+    if (accumulated || !thinking) contentEl.innerHTML = renderMarkdown(accumulated) || typingIndicatorHTML();
     if (!userScrolledDuringStream) scrollToBottom();
+  }
+  // The thinking block opens while the model thinks and folds away once it
+  // moves on to the answer or a tool call.
+  function endThinking() {
+    if (!thinking) return;
+    if (thinkingDirty) {
+      thinking.setText(thinkingText);
+      thinkingDirty = false;
+    }
+    thinking.done();
   }
   function cancelRender() {
     if (renderFrame) cancelAnimationFrame(renderFrame);
@@ -608,8 +626,18 @@ export function startStreaming() {
     setName(name) {
       if (roleEl) roleEl.textContent = name;
     },
+    appendThinking(delta) {
+      if (!thinking) {
+        thinking = buildThinkingEl({ open: true });
+        colEl.insertBefore(thinking.el, roleEl ? roleEl.nextSibling : colEl.firstChild);
+      }
+      thinkingText += delta;
+      thinkingDirty = true;
+      if (!renderFrame) renderFrame = requestAnimationFrame(renderStreaming);
+    },
     append(delta) {
       hideWaiting();
+      if (!accumulated) endThinking();
       accumulated += delta;
       if (!renderFrame) renderFrame = requestAnimationFrame(renderStreaming);
     },
@@ -623,6 +651,7 @@ export function startStreaming() {
       streamMsgId = id;
     },
     addToolCall(toolCall) {
+      endThinking();
       if (!toolCallsEl) {
         toolCallsEl = document.createElement('div');
         toolCallsEl.className = 'tool-calls';
@@ -694,9 +723,10 @@ export function startStreaming() {
     finish() {
       cancelRender();
       hideWaiting();
+      endThinking();
       const shouldScroll = !userScrolledDuringStream;
       userScrolledDuringStream = false;
-      if (!accumulated && !hasImages && !toolCallsEl) {
+      if (!accumulated && !hasImages && !toolCallsEl && !thinking) {
         wrapper.remove();
         return;
       }
@@ -710,15 +740,16 @@ export function startStreaming() {
         }
         colEl.appendChild(buildFooter({ ...(streamStats || {}), role: 'assistant', id: streamMsgId, created_at: streamStartedAt }, accumulated));
       } else {
-        // Tool calls / images only — remove the empty typing-indicator contentEl.
+        // Tool calls / images / thinking only — remove the empty typing-indicator contentEl.
         contentEl.remove();
       }
       if (shouldScroll) scrollToBottom();
     },
     truncate() {
       cancelRender();
+      endThinking();
       userScrolledDuringStream = false;
-      if (!accumulated && !hasImages) {
+      if (!accumulated && !hasImages && !thinking) {
         wrapper.remove();
         return;
       }
@@ -731,6 +762,13 @@ export function startStreaming() {
         colEl.appendChild(buildFooter({ ...(streamStats || {}), role: 'assistant', id: streamMsgId, created_at: streamStartedAt }, accumulated));
       } else {
         contentEl.remove();
+        if (thinking) {
+          // Stopped while still thinking: nothing is saved, but show what was there.
+          const stopNote = document.createElement('p');
+          stopNote.className = 'message-stopped';
+          stopNote.textContent = 'stopped';
+          colEl.appendChild(stopNote);
+        }
       }
     },
     error(msg) {
@@ -839,6 +877,54 @@ function buildAvatar(role, msgCharacterId, ghost = false) {
 }
 
 
+// Collapsible block showing a model's reasoning. Returns { el, setText, done }:
+// setText replaces the body text; done relabels it "thought" and collapses it,
+// unless the user has opened or closed it themselves.
+function buildThinkingEl({ open = false } = {}) {
+  const container = document.createElement('div');
+  container.className = 'thinking';
+
+  const toggle = document.createElement('button');
+  toggle.className = 'tool-call-toggle thinking-toggle';
+  toggle.setAttribute('aria-expanded', String(open));
+  toggle.innerHTML = `<span class="tool-call-icon">${icon('brain', 12)}</span>`
+    + `<span class="tool-call-name">${open ? 'thinking' : 'thought'}</span>`
+    + `<span class="tool-call-chevron">${icon('chevron-down', 12)}</span>`;
+  const label = toggle.querySelector('.tool-call-name');
+
+  const body = document.createElement('div');
+  body.className = 'thinking-body';
+  body.hidden = !open;
+
+  let userToggled = false;
+  toggle.addEventListener('click', () => {
+    userToggled = true;
+    const expanded = toggle.getAttribute('aria-expanded') === 'true';
+    toggle.setAttribute('aria-expanded', String(!expanded));
+    body.hidden = expanded;
+  });
+
+  container.appendChild(toggle);
+  container.appendChild(body);
+
+  return {
+    el: container,
+    setText(text) {
+      const pinned = body.scrollHeight - body.scrollTop - body.clientHeight < 24;
+      // Plain text: reasoning is scratch work full of * and _ (arithmetic,
+      // identifiers) that markdown would mangle into emphasis.
+      body.textContent = text;
+      if (pinned) body.scrollTop = body.scrollHeight;
+    },
+    done() {
+      label.textContent = 'thought';
+      if (userToggled) return;
+      toggle.setAttribute('aria-expanded', 'false');
+      body.hidden = true;
+    },
+  };
+}
+
 function buildToolCallSection(label, text) {
   const section = document.createElement('div');
   section.className = 'tool-call-section';
@@ -921,6 +1007,13 @@ function buildMessage(msg, hideAvatar = false) {
 
   if (msg.role === 'user' && msg.attachments?.length) {
     colEl.appendChild(buildUserImageStrip(msg.attachments));
+  }
+
+  if (msg.role === 'assistant' && msg.reasoning) {
+    const thinking = buildThinkingEl();
+    thinking.setText(msg.reasoning);
+    thinking.done();
+    colEl.appendChild(thinking.el);
   }
 
   if (msg.content) {

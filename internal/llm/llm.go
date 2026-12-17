@@ -62,8 +62,8 @@ type Completion struct {
 	FinishReason string
 	// ToolCalls holds any function calls parsed from the stream (provider seam).
 	ToolCalls []ToolCall
-	// Thinking is accumulated reasoning/thinking text. Reserved: persisted for
-	// display but never sent back to the model. Not yet populated.
+	// Thinking is accumulated reasoning/thinking text (provider seam only).
+	// It is persisted for display but never sent back to the model.
 	Thinking string
 }
 

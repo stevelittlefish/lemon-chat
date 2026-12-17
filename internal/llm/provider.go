@@ -74,8 +74,9 @@ type Handler struct {
 	OnStart func()
 	// OnText delivers assistant text deltas.
 	OnText func(delta string)
-	// OnThinking delivers reasoning/thinking deltas. Reserved: no provider
-	// populates it yet (see the streaming-thinking backlog item).
+	// OnThinking delivers reasoning/thinking deltas: the chat-completions
+	// delta.reasoning_content / delta.reasoning fields, and Responses reasoning
+	// summaries (converted to reasoning_content frames).
 	OnThinking func(delta string)
 	// OnRawFrame, if set, receives every raw chat-completions data line (for
 	// Responses servers, the post-conversion frame). Useful to consumers that
@@ -441,7 +442,7 @@ func listCodexModels(ctx context.Context, client *http.Client, apiBase, token, a
 const maxToolCallIndex = 128
 
 func readChatCompletionsStreamFull(body io.Reader, h Handler) (Completion, error) {
-	var text []byte
+	var text, thinking []byte
 	var usage *Usage
 	var finishReason string
 	type pendingCall struct {
@@ -457,8 +458,15 @@ func readChatCompletionsStreamFull(body io.Reader, h Handler) (Completion, error
 		var chunk struct {
 			Choices []struct {
 				Delta struct {
-					Content   string `json:"content"`
-					ToolCalls []struct {
+					Content string `json:"content"`
+					// Reasoning servers stream thinking in a separate field:
+					// reasoning_content (vLLM, llama.cpp, Gufo, DeepSeek) or
+					// reasoning (OpenRouter, Ollama, newer vLLM). Some servers
+					// send the same text in both during a rename, so
+					// reasoning_content wins when present.
+					ReasoningContent string `json:"reasoning_content"`
+					Reasoning        string `json:"reasoning"`
+					ToolCalls        []struct {
 						Index    int    `json:"index"`
 						ID       string `json:"id"`
 						Function struct {
@@ -483,6 +491,16 @@ func readChatCompletionsStreamFull(body io.Reader, h Handler) (Completion, error
 		choice := chunk.Choices[0]
 		if choice.FinishReason != "" {
 			finishReason = choice.FinishReason
+		}
+		d := choice.Delta.ReasoningContent
+		if d == "" {
+			d = choice.Delta.Reasoning
+		}
+		if d != "" {
+			thinking = append(thinking, d...)
+			if h.OnThinking != nil {
+				h.OnThinking(d)
+			}
 		}
 		if d := choice.Delta.Content; d != "" {
 			text = append(text, d...)
@@ -509,10 +527,10 @@ func readChatCompletionsStreamFull(body io.Reader, h Handler) (Completion, error
 		}
 		return nil
 	})
-	if err != nil && len(text) == 0 && len(calls) == 0 {
+	if err != nil && len(text) == 0 && len(thinking) == 0 && len(calls) == 0 {
 		return Completion{}, fmt.Errorf("stream read failed: %w", err)
 	}
-	comp := Completion{Content: string(text), Usage: usage, FinishReason: finishReason}
+	comp := Completion{Content: string(text), Thinking: string(thinking), Usage: usage, FinishReason: finishReason}
 	for _, c := range calls {
 		comp.ToolCalls = append(comp.ToolCalls, ToolCall{ID: c.id, Name: c.name, Arguments: string(c.args)})
 	}

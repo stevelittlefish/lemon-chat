@@ -123,7 +123,7 @@ export const messages = {
   },
   // selection: { type: 'model', name } | { type: 'character', id } | null
   // Returns an abort() function that cancels the in-flight request.
-  send: (conversationId, content, selection, { onName, onDelta, onDone, onAborted, onError, onWarning, onStats, onMessageId, onToolCall, onToolResult, onAttachment, onNewTurn }, attachmentIds = []) => {
+  send: (conversationId, content, selection, { onName, onDelta, onThinking, onDone, onAborted, onError, onWarning, onStats, onMessageId, onToolCall, onToolResult, onAttachment, onNewTurn }, attachmentIds = []) => {
     const url = `/api/conversations/${conversationId}/messages`;
     const body = { content };
     if (selection?.type === 'model') body.model = selection.name;
@@ -142,11 +142,12 @@ export const messages = {
         return;
       }
       await consumeSSE(res, (ev) => {
-        const { delta, error, warning, name, stats, message_id, tool_call, tool_result, attachment, new_turn } = ev;
+        const { delta, thinking, error, warning, name, stats, message_id, tool_call, tool_result, attachment, new_turn } = ev;
         if (error) { onError?.(new Error(error)); return false; }
         // Non-fatal: the reply was cut off but is still saved, so keep reading.
         if (warning) onWarning?.(warning);
         if (name) onName?.(name);
+        if (thinking) onThinking?.(thinking);
         if (delta) onDelta?.(delta);
         if (stats) onStats?.(stats);
         if (message_id) onMessageId?.(message_id);

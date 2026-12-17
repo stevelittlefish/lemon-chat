@@ -141,7 +141,7 @@ func TestToolLoopAttachesViewedImage(t *testing.T) {
 		{comp: llm.Completion{Content: "it's a lemon", FinishReason: "stop"}},
 	}
 
-	if content, _, ok := loop.run(); !ok || content != "it's a lemon" {
+	if content, _, _, ok := loop.run(); !ok || content != "it's a lemon" {
 		t.Fatalf("content=%q ok=%v", content, ok)
 	}
 	sent := p.sent[1]

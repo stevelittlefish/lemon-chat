@@ -16,6 +16,9 @@ type Message struct {
 	// ToolCallID is set on tool-result messages (role="tool").
 	ToolCalls  *string `json:"tool_calls,omitempty"`
 	ToolCallID string  `json:"tool_call_id,omitempty"`
+	// Reasoning is the model's thinking for an assistant turn. It is shown in
+	// the chat but must never be sent back to the model (buildChatMsgs ignores it).
+	Reasoning string `json:"reasoning,omitempty"`
 }
 
 type MessageStats struct {
@@ -28,7 +31,7 @@ type MessageStats struct {
 func (s *Store) ListMessages(conversationID int64) ([]Message, error) {
 	rows, err := s.db.Query(
 		`SELECT id, conversation_id, role, content, name, character_id, created_at,
-		        prompt_tokens, completion_tokens, cached_tokens, total_time_ms, tool_calls, tool_call_id
+		        prompt_tokens, completion_tokens, cached_tokens, total_time_ms, tool_calls, tool_call_id, reasoning
 		 FROM message WHERE conversation_id = ? ORDER BY created_at ASC, id ASC`,
 		conversationID,
 	)
@@ -41,7 +44,7 @@ func (s *Store) ListMessages(conversationID int64) ([]Message, error) {
 		var m Message
 		var toolCallID *string
 		if err := rows.Scan(&m.ID, &m.ConversationID, &m.Role, &m.Content, &m.Name, &m.CharacterID, &m.CreatedAt,
-			&m.PromptTokens, &m.CompletionTokens, &m.CachedTokens, &m.TotalTimeMS, &m.ToolCalls, &toolCallID); err != nil {
+			&m.PromptTokens, &m.CompletionTokens, &m.CachedTokens, &m.TotalTimeMS, &m.ToolCalls, &toolCallID, &m.Reasoning); err != nil {
 			return nil, err
 		}
 		if toolCallID != nil {
@@ -53,6 +56,12 @@ func (s *Store) ListMessages(conversationID int64) ([]Message, error) {
 }
 
 func (s *Store) CreateMessage(conversationID int64, role, content string, characterID *int64, assistantName *string, stats *MessageStats, toolCalls *string, toolCallID string) (*Message, error) {
+	return s.CreateMessageWithReasoning(conversationID, role, content, characterID, assistantName, stats, toolCalls, toolCallID, "")
+}
+
+// CreateMessageWithReasoning is CreateMessage for an assistant turn that also
+// carries the model's reasoning text (stored for display, never replayed).
+func (s *Store) CreateMessageWithReasoning(conversationID int64, role, content string, characterID *int64, assistantName *string, stats *MessageStats, toolCalls *string, toolCallID, reasoning string) (*Message, error) {
 	t := now()
 	var promptTokens, completionTokens, cachedTokens, totalTimeMS *int64
 	if stats != nil {
@@ -67,10 +76,10 @@ func (s *Store) CreateMessage(conversationID int64, role, content string, charac
 	}
 	res, err := s.db.Exec(
 		`INSERT INTO message (conversation_id, role, content, character_id, name, created_at,
-		                      prompt_tokens, completion_tokens, cached_tokens, total_time_ms, tool_calls, tool_call_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		                      prompt_tokens, completion_tokens, cached_tokens, total_time_ms, tool_calls, tool_call_id, reasoning)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		conversationID, role, content, characterID, assistantName, t,
-		promptTokens, completionTokens, cachedTokens, totalTimeMS, toolCalls, tcID,
+		promptTokens, completionTokens, cachedTokens, totalTimeMS, toolCalls, tcID, reasoning,
 	)
 	if err != nil {
 		return nil, err
@@ -80,6 +89,6 @@ func (s *Store) CreateMessage(conversationID int64, role, content string, charac
 		ID: id, ConversationID: conversationID, Role: role, Content: content,
 		CharacterID: characterID, Name: assistantName, CreatedAt: t,
 		PromptTokens: promptTokens, CompletionTokens: completionTokens, CachedTokens: cachedTokens, TotalTimeMS: totalTimeMS,
-		ToolCalls: toolCalls, ToolCallID: toolCallID,
+		ToolCalls: toolCalls, ToolCallID: toolCallID, Reasoning: reasoning,
 	}, nil
 }

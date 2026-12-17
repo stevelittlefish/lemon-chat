@@ -106,7 +106,7 @@ Replace the branching in these with `provider.Stream(...)`:
 Delete the now-dead scattered `UsesResponses()` branches and the duplicate endpoint builders once
 migrated.
 
-## Reasoning / streaming thinking (BACKLOG — but shape it into the seam now)
+## Reasoning / streaming thinking (implemented 2026-12-17)
 
 Requirement: stream thinking live, **persist it to the chat log on disk**, show it on session
 reload, but **never send it back to the model**.
@@ -118,7 +118,7 @@ reads content + tool_calls and simply never reads the stored reasoning field. Th
 free *because* dispatch is centralised; it would have to be re-remembered per provider under the
 old scattered scheme.
 
-When implemented (later):
+As implemented (the bullets were the plan; notes say where it differs):
 
 - **Storage:** migration adds `reasoning TEXT NOT NULL DEFAULT ''` to the `message` table
   (`internal/store/messages.go`); populated on assistant rows only; returned by `handleListMessages`
@@ -127,12 +127,21 @@ When implemented (later):
 - **Provider decode:** codex `response.reasoning_*` deltas → `OnThinking`; anthropic `thinking`
   content-block deltas → `OnThinking`; chat/ollama models that inline `<think>…</think>` are split
   in the decoder (replaces research's ad-hoc `stripThinking`).
+  *Done:* chat-completions `delta.reasoning_content` (Gufo, vLLM, llama.cpp) or `delta.reasoning`
+  (OpenRouter, Ollama) → `OnThinking`, preferring `reasoning_content` if a server sends both.
+  Responses `response.reasoning_summary_text.delta` / `response.reasoning_text.delta` are converted
+  to `reasoning_content` frames, with summary parts joined by blank lines. Inline `<think>` splitting
+  and Anthropic are not done (no current server needs the first; the second has no provider yet).
 - **Codex simplification:** since we do **not** replay reasoning, drop the
   `include:["reasoning.encrypted_content"]` currently in `BuildResponsesBody` — that request field
   only matters if you round-trip the encrypted blob (imp does; we won't). Keep only the
-  human-readable summary for display.
+  human-readable summary for display. *Done:* the body now sends `reasoning: {summary: "auto"}`
+  and no `include`.
 - **Frontend:** new SSE event (e.g. `{"thinking":"…"}`) → collapsible thinking block; render the
-  stored `reasoning` on reload.
+  stored `reasoning` on reload. *Done:* `{"thinking":"…"}` events; the block (plain text, since
+  reasoning is full of `*` and `_`) is open while the model thinks and collapses once it answers or
+  calls a tool. A turn with reasoning after tool calls gets its own bubble, live and on reload.
+  Thinking from a turn the user stops before any answer is shown but not saved.
 
 Add `OnThinking`/`Thinking`/`ReasoningEffort` to the interface in the **first** refactor commit
 even though nothing populates them yet — retrofitting after four providers exist means touching
@@ -140,7 +149,6 @@ every decoder.
 
 ## Backlog (tracked in `TODO.md`)
 
-- Streaming thinking: persist reasoning to the chat log, show on reload, exclude from model input.
 - Ollama native-API provider.
 - Anthropic provider.
 

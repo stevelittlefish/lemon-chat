@@ -1013,6 +1013,21 @@ func (s *Store) migrate() error {
 		log.Println("store: migration v49 → v50 complete")
 	}
 
+	if version < 51 {
+		// Reasoning/thinking text streamed by the model, kept for display only.
+		// It is a separate column so it is never mistaken for content and sent
+		// back to the model.
+		log.Println("store: migrating v50 → v51 (add message.reasoning)")
+		if _, err := s.db.Exec(`ALTER TABLE message ADD COLUMN reasoning TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+		if _, err := s.db.Exec(`INSERT INTO schema_version (version, timestamp) VALUES (51, ?)`, now()); err != nil {
+			return err
+		}
+		version = 51
+		log.Println("store: migration v50 → v51 complete")
+	}
+
 	log.Printf("store: schema ready at version %d", version)
 	return nil
 }

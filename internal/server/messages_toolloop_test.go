@@ -36,6 +36,9 @@ func (f *fakeProvider) Stream(ctx context.Context, req llm.Request, h llm.Handle
 	}
 	turn := f.turns[f.calls]
 	f.calls++
+	if h.OnThinking != nil && turn.comp.Thinking != "" {
+		h.OnThinking(turn.comp.Thinking)
+	}
 	if h.OnText != nil && turn.comp.Content != "" {
 		h.OnText(turn.comp.Content)
 	}
@@ -91,7 +94,7 @@ func TestToolLoopForcesFinalAnswerAfterLimit(t *testing.T) {
 	}}
 	loop, _ := newTestToolLoop(t, context.Background(), p, 2)
 
-	content, _, ok := loop.run()
+	content, _, _, ok := loop.run()
 	if !ok || content != "final answer" {
 		t.Fatalf("content=%q ok=%v, want final answer", content, ok)
 	}
@@ -107,7 +110,7 @@ func TestToolLoopKeepsPartialAnswerAndWarns(t *testing.T) {
 	}}
 	loop, w := newTestToolLoop(t, context.Background(), p, 5)
 
-	content, _, ok := loop.run()
+	content, _, _, ok := loop.run()
 	if !ok || content != "half an ans" {
 		t.Fatalf("content=%q ok=%v, want partial content kept", content, ok)
 	}
@@ -124,7 +127,7 @@ func TestToolLoopDoesNotRunToolsFromBrokenStream(t *testing.T) {
 	p := &fakeProvider{turns: []fakeTurn{broken}}
 	loop, w := newTestToolLoop(t, context.Background(), p, 5)
 
-	if _, _, ok := loop.run(); !ok {
+	if _, _, _, ok := loop.run(); !ok {
 		t.Fatal("run returned !ok")
 	}
 	if p.calls != 1 || strings.Contains(w.Body.String(), `"tool_call"`) {
@@ -140,7 +143,7 @@ func TestToolLoopUserStopKeepsPartialSilently(t *testing.T) {
 	}}
 	loop, w := newTestToolLoop(t, ctx, p, 5)
 
-	content, _, ok := loop.run()
+	content, _, _, ok := loop.run()
 	if !ok || content != "stopped here" {
 		t.Fatalf("content=%q ok=%v", content, ok)
 	}

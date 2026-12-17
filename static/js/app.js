@@ -268,19 +268,26 @@ async function sendMessage(content, attachments = []) {
   composer.setStreaming(true);
   let streamHasToolCalls = false;
   let currentTurnName = null;
+  const startNextTurn = () => {
+    stream.finish();
+    stream = thread.startStreaming();
+    if (currentTurnName) stream.setName(currentTurnName);
+    streamHasToolCalls = false;
+  };
 
   currentAbort = msgApi.send(convId, content, sel, {
     onName: (name) => {
       currentTurnName = name;
       stream.setName(name);
     },
+    onThinking: (delta) => {
+      // A turn after tool calls gets its own bubble, thinking included, so the
+      // thread reads thinking → tools → thinking → answer as it does on reload.
+      if (streamHasToolCalls) startNextTurn();
+      stream.appendThinking(delta);
+    },
     onDelta: (delta) => {
-      if (streamHasToolCalls) {
-        stream.finish();
-        stream = thread.startStreaming();
-        if (currentTurnName) stream.setName(currentTurnName);
-        streamHasToolCalls = false;
-      }
+      if (streamHasToolCalls) startNextTurn();
       stream.append(delta);
     },
     onWarning: (msg) => stream.setIncomplete(msg),

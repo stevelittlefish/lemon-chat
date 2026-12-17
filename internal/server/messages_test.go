@@ -114,7 +114,7 @@ func TestMessageToolLoopStreamsFinalResponse(t *testing.T) {
 		responseStarted: &started,
 	}
 
-	content, stats, ok := loop.run()
+	content, _, stats, ok := loop.run()
 	if !ok {
 		t.Fatal("messageToolLoop.run() reported an HTTP error")
 	}

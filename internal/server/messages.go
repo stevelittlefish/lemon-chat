@@ -322,10 +322,10 @@ type messageToolLoop struct {
 // run streams model turns and executes requested tools until the model returns
 // a final response. After maxLoops rounds of tool calls the model gets one
 // more turn with tools withheld, so it has to answer using the results it
-// already has. The bool is false only when the caller must stop because an
-// HTTP error has been written.
-func (loop *messageToolLoop) run() (string, *store.MessageStats, bool) {
-	var finalContent string
+// already has. It returns the final answer and its reasoning. The bool is
+// false only when the caller must stop because an HTTP error has been written.
+func (loop *messageToolLoop) run() (string, string, *store.MessageStats, bool) {
+	var finalContent, finalReasoning string
 	var finalStats *store.MessageStats
 
 	for iteration := 0; iteration <= loop.maxLoops; iteration++ {
@@ -346,6 +346,14 @@ func (loop *messageToolLoop) run() (string, *store.MessageStats, bool) {
 				fmt.Fprintf(loop.writer, "data: %s\n\n", b)
 				loop.flusher.Flush()
 			},
+			OnThinking: func(delta string) {
+				if !loop.committed() {
+					return
+				}
+				b, _ := json.Marshal(map[string]string{"thinking": delta})
+				fmt.Fprintf(loop.writer, "data: %s\n\n", b)
+				loop.flusher.Flush()
+			},
 		}
 		if loop.wireLog != nil {
 			h.WireLog = loop.wireLog
@@ -355,11 +363,11 @@ func (loop *messageToolLoop) run() (string, *store.MessageStats, bool) {
 		comp, err := loop.provider.Stream(loop.ctx, loop.request, h)
 		if persistErr := loop.persistError(); persistErr != nil {
 			internalError(loop.writer, persistErr)
-			return "", nil, false
+			return "", "", nil, false
 		}
 		if !loop.committed() {
 			writeError(loop.writer, http.StatusBadGateway, "model unreachable")
-			return "", nil, false
+			return "", "", nil, false
 		}
 
 		var usageStats *store.MessageStats
@@ -377,6 +385,7 @@ func (loop *messageToolLoop) run() (string, *store.MessageStats, bool) {
 			// generated, silently, as a normal stopped message.
 			if errors.Is(loop.ctx.Err(), context.Canceled) {
 				finalContent = comp.Content
+				finalReasoning = comp.Thinking
 				finalStats = usageStats
 				break
 			}
@@ -398,12 +407,13 @@ func (loop *messageToolLoop) run() (string, *store.MessageStats, bool) {
 			fmt.Fprintf(loop.writer, "data: %s\n\n", warnJSON)
 			loop.flusher.Flush()
 			finalContent = comp.Content
+			finalReasoning = comp.Thinking
 			finalStats = usageStats
 			break
 		}
 
 		if !lastIteration && comp.FinishReason == "tool_calls" && len(comp.ToolCalls) > 0 {
-			loop.persistToolCall(comp.Content, comp.ToolCalls)
+			loop.persistToolCall(comp.Content, comp.Thinking, comp.ToolCalls)
 			var viewed []int64
 			for _, tc := range comp.ToolCalls {
 				result := loop.executeTool(tc)
@@ -424,14 +434,19 @@ func (loop *messageToolLoop) run() (string, *store.MessageStats, bool) {
 		}
 
 		finalContent = comp.Content
+		finalReasoning = comp.Thinking
 		finalStats = usageStats
 		break
 	}
 
-	return finalContent, finalStats, true
+	return finalContent, finalReasoning, finalStats, true
 }
 
-func (loop *messageToolLoop) persistToolCall(content string, toolCalls []llm.ToolCall) {
+// persistToolCall stores an assistant turn that requested tools, with its
+// reasoning, and adds it to the outgoing history. The reasoning is stored for
+// display only: the chatMsg sent back to the model carries content and tool
+// calls but never the reasoning.
+func (loop *messageToolLoop) persistToolCall(content, reasoning string, toolCalls []llm.ToolCall) {
 	type toolCallRecord struct {
 		ID       string `json:"id"`
 		Type     string `json:"type"`
@@ -450,7 +465,7 @@ func (loop *messageToolLoop) persistToolCall(content string, toolCalls []llm.Too
 	}
 	toolCallsJSON, _ := json.Marshal(records)
 	toolCallsStr := string(toolCallsJSON)
-	if _, err := loop.server.store.CreateMessage(loop.conversationID, "assistant", content, loop.characterID, &loop.assistantName, nil, &toolCallsStr, ""); err != nil {
+	if _, err := loop.server.store.CreateMessageWithReasoning(loop.conversationID, "assistant", content, loop.characterID, &loop.assistantName, nil, &toolCallsStr, "", reasoning); err != nil {
 		log.Printf("messages: failed to persist tool-call message for conv %d: %v", loop.conversationID, err)
 	}
 	var calls []any
@@ -860,7 +875,7 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 			Hub:             s.hub,
 		},
 	}
-	finalContent, finalStats, ok := toolLoop.run()
+	finalContent, finalReasoning, finalStats, ok := toolLoop.run()
 	if !ok {
 		return
 	}
@@ -884,7 +899,7 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		if parseErr != nil {
 			log.Printf("messages: conv %d: failed to parse updated_at %q: %v", convID, conv.UpdatedAt, parseErr)
 		}
-		msg, err := s.store.CreateMessage(convID, "assistant", finalContent, usedCharacterID, &assistantName, finalStats, nil, "")
+		msg, err := s.store.CreateMessageWithReasoning(convID, "assistant", finalContent, usedCharacterID, &assistantName, finalStats, nil, "", finalReasoning)
 		if err2 := s.store.UpdateConversationAfterMessage(convID, usedModel, usedCharacterID); err2 != nil {
 			log.Printf("messages: failed to update conversation %d after message: %v", convID, err2)
 		}
