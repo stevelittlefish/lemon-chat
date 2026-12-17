@@ -8,19 +8,21 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stevelittlefish/lemon-chat/internal/config"
 )
 
-// A server that refuses big bodies from Content-Length alone, like Gufo.
-// With Expect: 100-continue the client gets the 413 itself, not a broken pipe.
+// A server that refuses big bodies from Content-Length alone, like Gufo. The
+// client may get the 413 or only a broken pipe/reset mid-upload, depending on
+// timing; either way it is reported as RequestTooLargeError.
 func TestProviderReportsOversizedRequest(t *testing.T) {
-	var sawExpect []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sawExpect = append(sawExpect, r.Header.Get("Expect"))
+		if r.Header.Get("Expect") != "" {
+			t.Errorf("unexpected Expect header %q", r.Header.Get("Expect"))
+		}
 		if r.ContentLength > 2<<20 {
 			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Connection", "close")
 			w.WriteHeader(http.StatusRequestEntityTooLarge)
 			io.WriteString(w, `{"error":{"message":"request body is too large","code":"payload_too_large"}}`)
 			return
@@ -30,36 +32,25 @@ func TestProviderReportsOversizedRequest(t *testing.T) {
 		io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 	}))
 	defer server.Close()
-	client := &http.Client{Transport: &http.Transport{ExpectContinueTimeout: 2 * time.Second}}
-	p := NewOpenAIProvider(client, server.URL, false, config.StaticToken(""), "")
-
+	p := NewOpenAIProvider(server.Client(), server.URL, false, config.StaticToken(""), "")
 	msgs := func(n int) any {
 		return []map[string]any{{"role": "user", "content": strings.Repeat("x", n)}}
 	}
 
-	// Small request: no Expect header, normal answer.
 	comp, err := p.Stream(context.Background(), Request{Model: "m", Messages: msgs(100)}, Handler{})
 	if err != nil || comp.Content != "ok" {
 		t.Fatalf("small request: %v %q", err, comp.Content)
 	}
-	// Medium (over the 1 MiB threshold, under the server's limit): Expect is
-	// sent and the request still succeeds.
-	comp, err = p.Stream(context.Background(), Request{Model: "m", Messages: msgs(3 << 19)}, Handler{})
-	if err != nil || comp.Content != "ok" {
-		t.Fatalf("medium request: %v %q", err, comp.Content)
-	}
-	// Oversized: a RequestTooLargeError wrapping the 413 and its message.
-	_, err = p.Stream(context.Background(), Request{Model: "m", Messages: msgs(4 << 20)}, Handler{})
-	var tooLarge *RequestTooLargeError
-	var se *StatusError
-	if !errors.As(err, &tooLarge) || !errors.As(err, &se) || se.Status != 413 {
-		t.Fatalf("oversized request: err = %v", err)
-	}
-	if se.Message() != "request body is too large" || tooLarge.Bytes < 4<<20 {
-		t.Fatalf("message=%q bytes=%d", se.Message(), tooLarge.Bytes)
-	}
-	if want := []string{"", "100-continue", "100-continue"}; strings.Join(sawExpect, ",") != strings.Join(want, ",") {
-		t.Fatalf("Expect headers = %q, want %q", sawExpect, want)
+	for i := 0; i < 5; i++ {
+		_, err = p.Stream(context.Background(), Request{Model: "m", Messages: msgs(16 << 20)}, Handler{})
+		var tooLarge *RequestTooLargeError
+		if !errors.As(err, &tooLarge) || tooLarge.Bytes < 16<<20 {
+			t.Fatalf("oversized request #%d: err = %v", i+1, err)
+		}
+		var se *StatusError
+		if errors.As(err, &se) && (se.Status != 413 || se.Message() != "request body is too large") {
+			t.Fatalf("status error = %+v", se)
+		}
 	}
 }
 

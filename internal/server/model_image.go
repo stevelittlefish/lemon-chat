@@ -29,8 +29,9 @@ const (
 	// modelImageMaxSide caps the longest side sent to the model.
 	modelImageMaxSide = 1600
 	// modelImageMaxBytes: an image file above this is re-encoded even when its
-	// dimensions are fine (a 1024×1024 PNG is often 1–3 MB).
-	modelImageMaxBytes = 512 << 10
+	// dimensions are fine. It is generous so that most screenshots stay
+	// lossless PNG (JPEG blurs small text); only genuinely heavy files shrink.
+	modelImageMaxBytes = 3 << 20
 	// modelImageMaxPixels guards decoding: a small file can declare enormous
 	// dimensions and make image.Decode allocate gigabytes.
 	modelImageMaxPixels = 64_000_000

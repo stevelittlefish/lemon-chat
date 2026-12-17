@@ -63,8 +63,9 @@ func (e *StatusError) Message() string {
 
 // RequestTooLargeError means the model server refused a request because of its
 // size: it answered 413, or it closed the connection while a large body was
-// still being sent (servers that check Content-Length do this when the client
-// doesn't wait for 100-continue). Cause is the *StatusError or transport error.
+// still being sent (servers that refuse from Content-Length alone, like Gufo,
+// do this, and the client then sees only "broken pipe"). Cause is the
+// *StatusError or transport error.
 type RequestTooLargeError struct {
 	Bytes int
 	Cause error
@@ -92,14 +93,10 @@ func FormatBytes(n int) string {
 	}
 }
 
-// expectContinueBytes is the body size above which requests send
-// "Expect: 100-continue". The server can then refuse an oversized request
-// (413) before the body is uploaded, instead of cutting the connection
-// mid-upload, which surfaces only as "broken pipe". It needs the transport's
-// ExpectContinueTimeout set (see server.New); without it Go sends the body at
-// once, as before. Only large bodies (in practice, ones carrying images) pay
-// the extra round trip.
-const expectContinueBytes = 1 << 20
+// largeRequestBytes: a broken pipe or reset while sending a body this big is
+// reported as RequestTooLargeError, since a size refusal is by far the likely
+// cause. Smaller bodies keep the plain transport error.
+const largeRequestBytes = 1 << 20
 
 // Transient reports whether the status is worth retrying: any 5xx, plus the two
 // 4xx codes that mean "try again" rather than "this request is wrong".
@@ -265,9 +262,6 @@ func (p *httpProvider) Stream(ctx context.Context, req Request, h Handler) (Comp
 	if p.accountID != "" {
 		hreq.Header.Set("chatgpt-account-id", p.accountID)
 	}
-	if len(payload) > expectContinueBytes {
-		hreq.Header.Set("Expect", "100-continue")
-	}
 	// The Codex backend only engages prompt caching when a stable session-id
 	// header is present (the body prompt_cache_key alone is not enough — verified
 	// against the live endpoint). The header name is "session-id" (hyphen), matching
@@ -299,7 +293,7 @@ func (p *httpProvider) Stream(ctx context.Context, req Request, h Handler) (Comp
 	if err != nil {
 		writeWireError(transcript, err)
 		wrapped := fmt.Errorf("model request failed: %w", err)
-		if len(payload) > expectContinueBytes && (errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)) {
+		if len(payload) > largeRequestBytes && (errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)) {
 			wrapped = &RequestTooLargeError{Bytes: len(payload), Cause: wrapped}
 		}
 		flushOnError(wrapped)

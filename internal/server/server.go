@@ -42,10 +42,6 @@ func New(cfg *config.Config, st *store.Store, hub *Hub) *Server {
 			DialContext: (&net.Dialer{
 				Timeout: dialTimeout,
 			}).DialContext,
-			// Large model requests send "Expect: 100-continue" (see
-			// llm.expectContinueBytes) so an oversized one gets a proper 413.
-			// A server that ignores the header gets the body after this wait.
-			ExpectContinueTimeout: 2 * time.Second,
 		},
 	}
 	InitTools(cfg)
