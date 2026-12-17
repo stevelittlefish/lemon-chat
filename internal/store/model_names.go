@@ -16,6 +16,7 @@ var modelColumns = []struct{ table, column string }{
 	{"research_job", "worker_model"},
 	{"research_remix", "model"},
 	{"research_report", "model"},
+	{"message", "model"},
 }
 
 // ModelUsage is how many rows reference one model name, per table.column.

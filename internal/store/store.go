@@ -1028,6 +1028,26 @@ func (s *Store) migrate() error {
 		log.Println("store: migration v50 → v51 complete")
 	}
 
+	if version < 52 {
+		// Which configured model wrote each assistant turn, so reasoning is
+		// only replayed to that model, and the raw Responses output items
+		// (with encrypted reasoning) to replay to it.
+		log.Println("store: migrating v51 → v52 (add message.model and message.response_items)")
+		for _, stmt := range []string{
+			`ALTER TABLE message ADD COLUMN model TEXT`,
+			`ALTER TABLE message ADD COLUMN response_items TEXT NOT NULL DEFAULT ''`,
+		} {
+			if _, err := s.db.Exec(stmt); err != nil {
+				return err
+			}
+		}
+		if _, err := s.db.Exec(`INSERT INTO schema_version (version, timestamp) VALUES (52, ?)`, now()); err != nil {
+			return err
+		}
+		version = 52
+		log.Println("store: migration v51 → v52 complete")
+	}
+
 	log.Printf("store: schema ready at version %d", version)
 	return nil
 }

@@ -63,8 +63,14 @@ type Completion struct {
 	// ToolCalls holds any function calls parsed from the stream (provider seam).
 	ToolCalls []ToolCall
 	// Thinking is accumulated reasoning/thinking text (provider seam only).
-	// It is persisted for display but never sent back to the model.
+	// It is persisted for display, and sent back to models that preserve
+	// reasoning on chat-completions servers.
 	Thinking string
+	// ResponseItems is the complete, ordered output of a Responses API call
+	// (reasoning with encrypted content, messages, function calls), set only
+	// when the response completed. Replaying it lets the model resume its
+	// reasoning. Nil on chat-completions servers.
+	ResponseItems []json.RawMessage
 }
 
 func (c Completion) UsageCost() *float64 {

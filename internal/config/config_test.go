@@ -148,21 +148,6 @@ func TestValidateRejectsDuplicateModelNames(t *testing.T) {
 	}
 }
 
-func TestValidatePreserveReasoningNeedsChatCompletions(t *testing.T) {
-	on := true
-	cfg := &Config{
-		ModelServers: []ModelServer{{Name: "local"}, {Name: "codex", API: APIResponses}},
-		Models:       []Model{{Name: "qwen", ModelServer: "local", PreserveReasoning: &on}},
-	}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("preserve_reasoning on a chat-completions server rejected: %v", err)
-	}
-	cfg.Models[0].ModelServer = "codex"
-	if err := cfg.Validate(); err == nil {
-		t.Fatal("expected an error for preserve_reasoning = true on a responses server")
-	}
-}
-
 func TestModelPreservesReasoningDefaultsOn(t *testing.T) {
 	off := false
 	cfg := &Config{
@@ -173,7 +158,10 @@ func TestModelPreservesReasoningDefaultsOn(t *testing.T) {
 			{Name: "gpt", ModelServer: "codex"},
 		},
 	}
-	for name, want := range map[string]bool{"default": true, "disabled": false, "gpt": false, "unknown": false} {
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid config rejected: %v", err)
+	}
+	for name, want := range map[string]bool{"default": true, "disabled": false, "gpt": true, "unknown": false} {
 		if got := cfg.ModelPreservesReasoning(name); got != want {
 			t.Errorf("ModelPreservesReasoning(%q) = %v, want %v", name, got, want)
 		}

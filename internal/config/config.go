@@ -166,11 +166,11 @@ type Model struct {
 	// Restricted overrides the model server's restricted flag when set, e.g.
 	// restricted = false to open one cheap model on an otherwise paid server.
 	Restricted *bool `toml:"restricted"`
-	// PreserveReasoning sends each assistant turn's stored reasoning back to
-	// the model as reasoning_content, which modern reasoning models' chat
-	// templates expect (and others ignore). Omitted means on; set false to
-	// keep reasoning display-only for this model. Never applies on Responses
-	// servers, which don't accept it; use ModelPreservesReasoning to resolve.
+	// PreserveReasoning sends the model its own earlier reasoning: the text as
+	// reasoning_content on chat-completions servers (modern reasoning models'
+	// chat templates expect it; others ignore it), the encrypted reasoning
+	// items on Responses servers. Omitted means on; set false to keep
+	// reasoning display-only. Resolve it with ModelPreservesReasoning.
 	PreserveReasoning *bool `toml:"preserve_reasoning"`
 }
 
@@ -303,7 +303,7 @@ func resolveStaticDir(srv *Server) error {
 }
 
 func (c *Config) Validate() error {
-	serverAPI := make(map[string]string, len(c.ModelServers))
+	serverNames := make(map[string]struct{}, len(c.ModelServers))
 	for _, s := range c.ModelServers {
 		if s.Name == "" {
 			return fmt.Errorf("config: model_server missing name field")
@@ -318,7 +318,7 @@ func (c *Config) Validate() error {
 		default:
 			return fmt.Errorf("config: model_server %q has invalid auth %q (want %q or %q)", s.Name, s.Auth, AuthAPIKey, AuthOAuth)
 		}
-		serverAPI[s.Name] = s.API
+		serverNames[s.Name] = struct{}{}
 	}
 	modelNames := make(map[string]struct{}, len(c.Models))
 	for _, m := range c.Models {
@@ -332,12 +332,8 @@ func (c *Config) Validate() error {
 		if m.ModelServer == "" {
 			return fmt.Errorf("config: model %q missing model_server field", m.Name)
 		}
-		api, ok := serverAPI[m.ModelServer]
-		if !ok {
+		if _, ok := serverNames[m.ModelServer]; !ok {
 			return fmt.Errorf("config: model %q references unknown model_server %q", m.Name, m.ModelServer)
-		}
-		if m.PreserveReasoning != nil && *m.PreserveReasoning && api == APIResponses {
-			return fmt.Errorf("config: model %q sets preserve_reasoning, but its model_server %q uses api = %q, which does not accept reasoning back", m.Name, m.ModelServer, APIResponses)
 		}
 	}
 	for name, p := range c.ComfyUI.Profiles {
@@ -357,17 +353,12 @@ func (c *Config) Validate() error {
 }
 
 // ModelPreservesReasoning reports whether the named model gets its earlier
-// reasoning sent back: preserve_reasoning when set, otherwise true, except on
-// Responses servers (never). An unknown model gets false.
+// reasoning sent back: preserve_reasoning when set, otherwise true. An
+// unknown model gets false.
 func (c *Config) ModelPreservesReasoning(name string) bool {
 	m := c.ModelByName(name)
 	if m == nil {
 		return false
-	}
-	for _, s := range c.ModelServers {
-		if s.Name == m.ModelServer && s.UsesResponses() {
-			return false
-		}
 	}
 	if m.PreserveReasoning != nil {
 		return *m.PreserveReasoning

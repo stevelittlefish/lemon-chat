@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 )
 
@@ -33,12 +34,14 @@ type responsesRequest struct {
 	ParallelToolCalls bool            `json:"parallel_tool_calls,omitempty"`
 	PromptCacheKey    string          `json:"prompt_cache_key,omitempty"`
 	Reasoning         *reasoningParam `json:"reasoning,omitempty"`
+	Include           []string        `json:"include,omitempty"`
 }
 
 // reasoningParam asks a reasoning model for a readable summary of its thinking,
-// streamed as response.reasoning_summary_text.delta events. The encrypted
-// reasoning blob (include: reasoning.encrypted_content) is deliberately not
-// requested: lemon-chat never sends reasoning back to the model.
+// streamed as response.reasoning_summary_text.delta events. The summary is for
+// display only; what goes back to the model is the encrypted reasoning
+// (include: reasoning.encrypted_content) inside the stored response items.
+// reasoning.context is left to the model's default.
 type reasoningParam struct {
 	Summary string `json:"summary"`
 }
@@ -70,6 +73,9 @@ func BuildResponsesBody(model string, messages any, tools any, extra map[string]
 		Instructions: instructions,
 		Input:        input,
 		Reasoning:    &reasoningParam{Summary: "auto"},
+		// Requests are stateless (store: false), so the encrypted reasoning
+		// has to come back in the response to be replayed later.
+		Include: []string{"reasoning.encrypted_content"},
 	}
 	if k, ok := extra["prompt_cache_key"].(string); ok {
 		req.PromptCacheKey = k
@@ -116,6 +122,12 @@ func lowerMessages(msgs []map[string]any) (instructions string, input []any) {
 				"content": lowerUserContent(m["content"]),
 			})
 		case "assistant":
+			// A turn stored with its raw Responses output is replayed as is,
+			// so the model gets its encrypted reasoning back.
+			if items := replayItems(m["response_items"]); items != nil {
+				input = append(input, items...)
+				continue
+			}
 			if content != "" {
 				input = append(input, map[string]any{
 					"role":    "assistant",
@@ -146,6 +158,37 @@ func lowerMessages(msgs []map[string]any) (instructions string, input []any) {
 		}
 	}
 	return strings.Join(sys, "\n\n"), input
+}
+
+// replayItems prepares stored Responses output items for a stateless request:
+// ids are dropped (with store: false nothing is stored under them), and a
+// reasoning item without encrypted content is dropped, as it can't be
+// resumed. Returns nil when v holds no items.
+func replayItems(v any) []any {
+	items, ok := v.([]any)
+	if !ok || len(items) == 0 {
+		return nil
+	}
+	out := make([]any, 0, len(items))
+	for _, it := range items {
+		item, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		if item["type"] == "reasoning" {
+			if enc, _ := item["encrypted_content"].(string); enc == "" {
+				continue
+			}
+		}
+		clean := make(map[string]any, len(item))
+		for k, v := range item {
+			if k != "id" {
+				clean[k] = v
+			}
+		}
+		out = append(out, clean)
+	}
+	return out
 }
 
 // lowerUserContent converts chat-completions user content — a plain string or a
@@ -211,10 +254,13 @@ type responsesConverter struct {
 	// forwarded. Arguments normally stream as deltas, but a call can arrive
 	// with them only in its .done events (seen with parallel calls), so those
 	// fill in for any call that got no deltas.
-	argsSent      map[int]bool
-	nextTool      int
-	sawToolCall   bool
-	sawReasoning  bool // a reasoning delta has been forwarded (separates summary parts)
+	argsSent     map[int]bool
+	nextTool     int
+	sawToolCall  bool
+	sawReasoning bool // a reasoning delta has been forwarded (separates summary parts)
+	// items are the finished output items by output_index, sent with the
+	// final frame of a completed response.
+	items         map[int]json.RawMessage
 	finishWritten bool
 	events        int // upstream events observed (diagnostics)
 	bytes         int // upstream data bytes observed (diagnostics)
@@ -315,6 +361,12 @@ func (c *responsesConverter) onEvent(data string) error {
 			return err
 		}
 	case "response.output_item.done":
+		if len(ev.Item) > 0 {
+			if c.items == nil {
+				c.items = map[int]json.RawMessage{}
+			}
+			c.items[ev.OutputIndex] = append(json.RawMessage(nil), ev.Item...)
+		}
 		var item functionCallItem
 		if json.Unmarshal(ev.Item, &item) == nil && item.Type == "function_call" {
 			k, ok := c.toolIndex[ev.OutputIndex]
@@ -447,6 +499,20 @@ func (c *responsesConverter) finish(ev responsesEvent) error {
 			usage["prompt_tokens_details"] = map[string]any{"cached_tokens": u.InputTokensDetails.CachedTokens}
 		}
 		frame["usage"] = usage
+	}
+	// The complete output goes with a completed response only: a cut-off
+	// one may be missing items, and is rebuilt from text instead.
+	if ev.Type == "response.completed" && len(c.items) > 0 {
+		idx := make([]int, 0, len(c.items))
+		for i := range c.items {
+			idx = append(idx, i)
+		}
+		sort.Ints(idx)
+		items := make([]json.RawMessage, len(idx))
+		for n, i := range idx {
+			items[n] = c.items[i]
+		}
+		frame["response_items"] = items
 	}
 	return c.writeChunk(frame)
 }

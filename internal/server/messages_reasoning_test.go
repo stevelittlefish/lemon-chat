@@ -79,7 +79,7 @@ func TestToolLoopReplaysReasoningWhenPreserved(t *testing.T) {
 		{comp: llm.Completion{Content: "answer", FinishReason: "stop"}},
 	}}
 	loop, _ := newTestToolLoop(t, context.Background(), p, 5)
-	loop.preserveReasoning = true
+	loop.replay = reasoningReplay{enabled: true, model: "m", providerID: "m"}
 
 	if _, _, _, ok := loop.run(); !ok {
 		t.Fatal("run failed")
@@ -100,13 +100,105 @@ func TestSendReasoningMarshalsAssistantReasoning(t *testing.T) {
 		{ID: 3, Role: "assistant", Content: "no thinking here"},
 	}
 	msgs := buildChatMsgs(nil, history, func(int64) []any { return nil }, nil)
-	sendReasoning(msgs)
+	reasoningReplay{enabled: true, model: "m"}.applyAll(msgs)
 	raw, _ := json.Marshal(msgs)
 	if got := strings.Count(string(raw), "reasoning_content"); got != 1 {
 		t.Fatalf("reasoning_content appears %d times, want 1: %s", got, raw)
 	}
 	if !strings.Contains(string(raw), `{"content":"hello","reasoning_content":"KEPT-THOUGHT","role":"assistant"}`) {
 		t.Fatalf("assistant reasoning not marshalled: %s", raw)
+	}
+}
+
+// Reasoning goes back only to the model that wrote it; turns with no recorded
+// model are assumed to be the current model's.
+func TestReasoningReplayOnlyToSameModel(t *testing.T) {
+	qwen, gemma := "qwen", "gemma"
+	history := []store.Message{
+		{ID: 1, Role: "user", Content: "hi"},
+		{ID: 2, Role: "assistant", Content: "a", Reasoning: "OLD-ROW", Model: nil},
+		{ID: 3, Role: "assistant", Content: "b", Reasoning: "QWEN-THOUGHT", Model: &qwen},
+		{ID: 4, Role: "assistant", Content: "c", Reasoning: "GEMMA-THOUGHT", Model: &gemma},
+	}
+	msgs := buildChatMsgs(nil, history, func(int64) []any { return nil }, nil)
+	reasoningReplay{enabled: true, model: "qwen", providerID: "qwen"}.applyAll(msgs)
+	raw, _ := json.Marshal(msgs)
+	for _, want := range []string{"OLD-ROW", "QWEN-THOUGHT"} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("%s not sent: %s", want, raw)
+		}
+	}
+	if strings.Contains(string(raw), "GEMMA-THOUGHT") {
+		t.Errorf("another model's reasoning was sent: %s", raw)
+	}
+
+	msgs = buildChatMsgs(nil, history, func(int64) []any { return nil }, nil)
+	reasoningReplay{enabled: false, model: "qwen"}.applyAll(msgs)
+	if raw, _ := json.Marshal(msgs); strings.Contains(string(raw), "reasoning_content") {
+		t.Errorf("reasoning sent with preserve_reasoning off: %s", raw)
+	}
+}
+
+// On Responses servers the stored output items go back instead of the text,
+// and only to the provider model that produced them.
+func TestReasoningReplayResponsesItems(t *testing.T) {
+	gpt := "gpt"
+	items := encodeResponseItems("gpt-a", []json.RawMessage{json.RawMessage(`{"type":"reasoning","encrypted_content":"ENC"}`)})
+	history := []store.Message{
+		{ID: 1, Role: "user", Content: "hi"},
+		{ID: 2, Role: "assistant", Content: "hello", Reasoning: "summary", Model: &gpt, ResponseItems: items},
+	}
+	build := func(r reasoningReplay) string {
+		msgs := buildChatMsgs(nil, history, func(int64) []any { return nil }, nil)
+		r.applyAll(msgs)
+		raw, _ := json.Marshal(msgs)
+		return string(raw)
+	}
+	raw := build(reasoningReplay{enabled: true, model: "gpt", providerID: "gpt-a", responses: true})
+	if !strings.Contains(raw, `"response_items":[{"type":"reasoning","encrypted_content":"ENC"}]`) {
+		t.Errorf("response items not replayed: %s", raw)
+	}
+	if strings.Contains(raw, "reasoning_content") {
+		t.Errorf("summary sent as reasoning_content on a Responses server: %s", raw)
+	}
+	if raw := build(reasoningReplay{enabled: true, model: "gpt", providerID: "gpt-b", responses: true}); strings.Contains(raw, "response_items") {
+		t.Errorf("items replayed to a different provider model: %s", raw)
+	}
+}
+
+// The tool loop stores each turn's model and response items, and replays a
+// tool round's items on the next round.
+func TestToolLoopStoresAndReplaysResponseItems(t *testing.T) {
+	tool := toolTurn("a")
+	tool.comp.ResponseItems = []json.RawMessage{json.RawMessage(`{"type":"reasoning","encrypted_content":"ENC-1"}`)}
+	final := fakeTurn{comp: llm.Completion{Content: "answer", FinishReason: "stop",
+		ResponseItems: []json.RawMessage{json.RawMessage(`{"type":"message","content":[]}`)}}}
+	p := &fakeProvider{turns: []fakeTurn{tool, final}}
+	loop, _ := newTestToolLoop(t, context.Background(), p, 5)
+	loop.replay = reasoningReplay{enabled: true, model: "m", providerID: "m-provider", responses: true}
+
+	if _, _, _, ok := loop.run(); !ok {
+		t.Fatal("run failed")
+	}
+	sent, _ := json.Marshal(p.sent[1])
+	if !strings.Contains(string(sent), `"response_items":[{"type":"reasoning","encrypted_content":"ENC-1"}]`) {
+		t.Fatalf("tool round's items not replayed: %s", sent)
+	}
+	if len(loop.finalResponseItems) != 1 {
+		t.Fatalf("final response items = %v", loop.finalResponseItems)
+	}
+	rows, err := loop.server.store.ListMessages(loop.conversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row *store.Message
+	for i := range rows {
+		if rows[i].Role == "assistant" && rows[i].ToolCalls != nil {
+			row = &rows[i]
+		}
+	}
+	if row == nil || row.Model == nil || *row.Model != "m" || !strings.Contains(row.ResponseItems, `"provider_model":"m-provider"`) {
+		t.Fatalf("tool-call row model/items not stored: %+v", row)
 	}
 }
 

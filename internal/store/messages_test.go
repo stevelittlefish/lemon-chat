@@ -21,7 +21,7 @@ func TestMessageReasoningStoredAndForked(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := "m"
-	reply, err := s.CreateMessageWithReasoning(conv.ID, "assistant", "hello", nil, &name, nil, nil, "", "thought about it")
+	reply, err := s.CreateAssistantMessage(conv.ID, "hello", nil, &name, nil, nil, AssistantMeta{Reasoning: "thought about it", Model: "qwen", ResponseItems: `{"provider_model":"x","items":[]}`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,6 +34,12 @@ func TestMessageReasoningStoredAndForked(t *testing.T) {
 		}
 		if len(msgs) != 2 || msgs[0].Reasoning != "" || msgs[1].Reasoning != "thought about it" {
 			t.Fatalf("messages = %+v", msgs)
+		}
+		if msgs[0].Model != nil || msgs[1].Model == nil || *msgs[1].Model != "qwen" {
+			t.Fatalf("model not stored: %v / %v", msgs[0].Model, msgs[1].Model)
+		}
+		if msgs[0].ResponseItems != "" || msgs[1].ResponseItems != `{"provider_model":"x","items":[]}` {
+			t.Fatalf("response items not stored: %q", msgs[1].ResponseItems)
 		}
 	}
 	check(conv.ID)

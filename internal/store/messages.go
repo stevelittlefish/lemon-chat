@@ -17,8 +17,23 @@ type Message struct {
 	ToolCalls  *string `json:"tool_calls,omitempty"`
 	ToolCallID string  `json:"tool_call_id,omitempty"`
 	// Reasoning is the model's thinking for an assistant turn. It is shown in
-	// the chat but must never be sent back to the model (buildChatMsgs ignores it).
+	// the chat, and sent back to the model that wrote it when that model
+	// preserves reasoning (chat-completions servers only).
 	Reasoning string `json:"reasoning,omitempty"`
+	// Model is the configured model name that wrote an assistant turn (nil for
+	// rows from before it was recorded, user/tool rows and imports).
+	Model *string `json:"model,omitempty"`
+	// ResponseItems is the complete output of a Responses API call, as JSON
+	// {"provider_model": "...", "items": [...]}, replayed verbatim (including
+	// encrypted reasoning) to the same provider model. Empty otherwise.
+	ResponseItems string `json:"-"`
+}
+
+// AssistantMeta is what an assistant turn stores besides its content.
+type AssistantMeta struct {
+	Reasoning     string
+	Model         string // configured model name; "" stores NULL
+	ResponseItems string
 }
 
 type MessageStats struct {
@@ -31,7 +46,8 @@ type MessageStats struct {
 func (s *Store) ListMessages(conversationID int64) ([]Message, error) {
 	rows, err := s.db.Query(
 		`SELECT id, conversation_id, role, content, name, character_id, created_at,
-		        prompt_tokens, completion_tokens, cached_tokens, total_time_ms, tool_calls, tool_call_id, reasoning
+		        prompt_tokens, completion_tokens, cached_tokens, total_time_ms, tool_calls, tool_call_id, reasoning,
+		        model, response_items
 		 FROM message WHERE conversation_id = ? ORDER BY created_at ASC, id ASC`,
 		conversationID,
 	)
@@ -44,7 +60,8 @@ func (s *Store) ListMessages(conversationID int64) ([]Message, error) {
 		var m Message
 		var toolCallID *string
 		if err := rows.Scan(&m.ID, &m.ConversationID, &m.Role, &m.Content, &m.Name, &m.CharacterID, &m.CreatedAt,
-			&m.PromptTokens, &m.CompletionTokens, &m.CachedTokens, &m.TotalTimeMS, &m.ToolCalls, &toolCallID, &m.Reasoning); err != nil {
+			&m.PromptTokens, &m.CompletionTokens, &m.CachedTokens, &m.TotalTimeMS, &m.ToolCalls, &toolCallID, &m.Reasoning,
+			&m.Model, &m.ResponseItems); err != nil {
 			return nil, err
 		}
 		if toolCallID != nil {
@@ -56,12 +73,16 @@ func (s *Store) ListMessages(conversationID int64) ([]Message, error) {
 }
 
 func (s *Store) CreateMessage(conversationID int64, role, content string, characterID *int64, assistantName *string, stats *MessageStats, toolCalls *string, toolCallID string) (*Message, error) {
-	return s.CreateMessageWithReasoning(conversationID, role, content, characterID, assistantName, stats, toolCalls, toolCallID, "")
+	return s.createMessage(conversationID, role, content, characterID, assistantName, stats, toolCalls, toolCallID, AssistantMeta{})
 }
 
-// CreateMessageWithReasoning is CreateMessage for an assistant turn that also
-// carries the model's reasoning text (stored for display, never replayed).
-func (s *Store) CreateMessageWithReasoning(conversationID int64, role, content string, characterID *int64, assistantName *string, stats *MessageStats, toolCalls *string, toolCallID, reasoning string) (*Message, error) {
+// CreateAssistantMessage stores an assistant turn with its reasoning, the
+// model that wrote it and (on Responses servers) its raw response items.
+func (s *Store) CreateAssistantMessage(conversationID int64, content string, characterID *int64, assistantName *string, stats *MessageStats, toolCalls *string, meta AssistantMeta) (*Message, error) {
+	return s.createMessage(conversationID, "assistant", content, characterID, assistantName, stats, toolCalls, "", meta)
+}
+
+func (s *Store) createMessage(conversationID int64, role, content string, characterID *int64, assistantName *string, stats *MessageStats, toolCalls *string, toolCallID string, meta AssistantMeta) (*Message, error) {
 	t := now()
 	var promptTokens, completionTokens, cachedTokens, totalTimeMS *int64
 	if stats != nil {
@@ -74,12 +95,18 @@ func (s *Store) CreateMessageWithReasoning(conversationID int64, role, content s
 	if toolCallID != "" {
 		tcID = &toolCallID
 	}
+	var model *string
+	if meta.Model != "" {
+		model = &meta.Model
+	}
 	res, err := s.db.Exec(
 		`INSERT INTO message (conversation_id, role, content, character_id, name, created_at,
-		                      prompt_tokens, completion_tokens, cached_tokens, total_time_ms, tool_calls, tool_call_id, reasoning)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		                      prompt_tokens, completion_tokens, cached_tokens, total_time_ms, tool_calls, tool_call_id, reasoning,
+		                      model, response_items)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		conversationID, role, content, characterID, assistantName, t,
-		promptTokens, completionTokens, cachedTokens, totalTimeMS, toolCalls, tcID, reasoning,
+		promptTokens, completionTokens, cachedTokens, totalTimeMS, toolCalls, tcID, meta.Reasoning,
+		model, meta.ResponseItems,
 	)
 	if err != nil {
 		return nil, err
@@ -89,6 +116,7 @@ func (s *Store) CreateMessageWithReasoning(conversationID int64, role, content s
 		ID: id, ConversationID: conversationID, Role: role, Content: content,
 		CharacterID: characterID, Name: assistantName, CreatedAt: t,
 		PromptTokens: promptTokens, CompletionTokens: completionTokens, CachedTokens: cachedTokens, TotalTimeMS: totalTimeMS,
-		ToolCalls: toolCalls, ToolCallID: toolCallID, Reasoning: reasoning,
+		ToolCalls: toolCalls, ToolCallID: toolCallID, Reasoning: meta.Reasoning,
+		Model: model, ResponseItems: meta.ResponseItems,
 	}, nil
 }

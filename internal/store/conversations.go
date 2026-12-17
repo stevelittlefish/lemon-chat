@@ -260,10 +260,13 @@ func (s *Store) ForkConversation(sourceConvID, userID int64, untilMessageID int6
 		toolCalls        *string
 		toolCallID       *string
 		reasoning        string
+		model            *string
+		responseItems    string
 	}
 
 	rows, err := s.db.Query(
-		`SELECT id, role, content, name, character_id, prompt_tokens, completion_tokens, total_time_ms, tool_calls, tool_call_id, reasoning
+		`SELECT id, role, content, name, character_id, prompt_tokens, completion_tokens, total_time_ms, tool_calls, tool_call_id, reasoning,
+		        model, response_items
 		 FROM message WHERE conversation_id = ? AND id <= ? ORDER BY created_at ASC, id ASC`,
 		sourceConvID, untilMessageID,
 	)
@@ -273,7 +276,7 @@ func (s *Store) ForkConversation(sourceConvID, userID int64, untilMessageID int6
 	var msgRows []msgRow
 	for rows.Next() {
 		var m msgRow
-		if err := rows.Scan(&m.id, &m.role, &m.content, &m.name, &m.charID, &m.promptTokens, &m.completionTokens, &m.totalTimeMS, &m.toolCalls, &m.toolCallID, &m.reasoning); err != nil {
+		if err := rows.Scan(&m.id, &m.role, &m.content, &m.name, &m.charID, &m.promptTokens, &m.completionTokens, &m.totalTimeMS, &m.toolCalls, &m.toolCallID, &m.reasoning, &m.model, &m.responseItems); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -344,9 +347,9 @@ func (s *Store) ForkConversation(sourceConvID, userID int64, untilMessageID int6
 	newMsgID := make(map[int64]int64, len(msgRows))
 	for _, m := range msgRows {
 		res, err := tx.Exec(
-			`INSERT INTO message (conversation_id, role, content, name, character_id, created_at, prompt_tokens, completion_tokens, total_time_ms, tool_calls, tool_call_id, reasoning)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			newConv.ID, m.role, m.content, m.name, m.charID, t, m.promptTokens, m.completionTokens, m.totalTimeMS, m.toolCalls, m.toolCallID, m.reasoning,
+			`INSERT INTO message (conversation_id, role, content, name, character_id, created_at, prompt_tokens, completion_tokens, total_time_ms, tool_calls, tool_call_id, reasoning, model, response_items)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			newConv.ID, m.role, m.content, m.name, m.charID, t, m.promptTokens, m.completionTokens, m.totalTimeMS, m.toolCalls, m.toolCallID, m.reasoning, m.model, m.responseItems,
 		)
 		if err != nil {
 			return nil, err

@@ -88,7 +88,7 @@ func TestResponsesReasoningSummaryBecomesThinking(t *testing.T) {
 	}
 }
 
-func TestBuildResponsesBodyRequestsSummaryNotEncryptedReasoning(t *testing.T) {
+func TestBuildResponsesBodyRequestsSummaryAndEncryptedReasoning(t *testing.T) {
 	raw, err := BuildResponsesBody("gpt-x", []map[string]any{{"role": "user", "content": "Hi"}}, nil, nil, true)
 	if err != nil {
 		t.Fatal(err)
@@ -101,7 +101,87 @@ func TestBuildResponsesBodyRequestsSummaryNotEncryptedReasoning(t *testing.T) {
 	if reasoning["summary"] != "auto" {
 		t.Errorf("reasoning = %v, want summary auto", req["reasoning"])
 	}
-	if _, ok := req["include"]; ok {
-		t.Errorf("include = %v, want it omitted (reasoning is never replayed)", req["include"])
+	if _, ok := reasoning["context"]; ok {
+		t.Errorf("reasoning.context = %v, want it left to the model default", reasoning["context"])
+	}
+	inc, _ := req["include"].([]any)
+	if len(inc) != 1 || inc[0] != "reasoning.encrypted_content" {
+		t.Errorf("include = %v, want [reasoning.encrypted_content]", req["include"])
+	}
+}
+
+// A completed response carries its whole output, in output_index order, so
+// it can be replayed; a cut-off one carries none.
+func TestResponsesOutputItemsKeptOnlyWhenCompleted(t *testing.T) {
+	events := []string{
+		`{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_1"}}`,
+		`{"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"get_time","arguments":""}}`,
+		`{"type":"response.function_call_arguments.delta","output_index":1,"delta":"{}"}`,
+		`{"type":"response.output_item.done","output_index":1,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"get_time","arguments":"{}"}}`,
+		`{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"ENC"}}`,
+	}
+	completed := sse(append(events, `{"type":"response.completed","response":{"status":"completed"}}`)...)
+	comp, err := readChatCompletionsStreamFull(ResponsesToChatSSE(strings.NewReader(completed)), Handler{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(comp.ResponseItems) != 2 {
+		t.Fatalf("response items = %d, want 2", len(comp.ResponseItems))
+	}
+	if !strings.Contains(string(comp.ResponseItems[0]), `"encrypted_content":"ENC"`) || !strings.Contains(string(comp.ResponseItems[1]), `"call_id":"call_1"`) {
+		t.Fatalf("items out of order or incomplete: %s / %s", comp.ResponseItems[0], comp.ResponseItems[1])
+	}
+
+	incomplete := sse(append(events, `{"type":"response.incomplete","response":{"status":"incomplete"}}`)...)
+	comp, err = readChatCompletionsStreamFull(ResponsesToChatSSE(strings.NewReader(incomplete)), Handler{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if comp.ResponseItems != nil {
+		t.Fatalf("incomplete response kept items: %s", comp.ResponseItems)
+	}
+}
+
+// Stored items replace the rebuilt assistant turn, without ids and without
+// reasoning that has no encrypted content.
+func TestBuildResponsesBodyReplaysResponseItems(t *testing.T) {
+	msgs := []map[string]any{
+		{"role": "user", "content": "What time is it?"},
+		{"role": "assistant", "tool_calls": []any{map[string]any{"id": "call_1", "type": "function", "function": map[string]any{"name": "get_time", "arguments": "{}"}}},
+			"response_items": []any{
+				map[string]any{"type": "reasoning", "id": "rs_1", "summary": []any{}, "encrypted_content": "ENC"},
+				map[string]any{"type": "reasoning", "id": "rs_2", "summary": []any{}},
+				map[string]any{"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "get_time", "arguments": "{}"},
+			}},
+		{"role": "tool", "tool_call_id": "call_1", "content": "noon"},
+		{"role": "assistant", "content": "It is noon."},
+	}
+	raw, err := BuildResponsesBody("gpt-x", msgs, nil, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var req struct {
+		Input []map[string]any `json:"input"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		t.Fatal(err)
+	}
+	var types []string
+	for _, it := range req.Input {
+		if _, ok := it["id"]; ok {
+			t.Errorf("replayed item kept its id: %v", it)
+		}
+		ty, _ := it["type"].(string)
+		if ty == "" {
+			ty, _ = it["role"].(string)
+		}
+		types = append(types, ty)
+	}
+	want := []string{"user", "reasoning", "function_call", "function_call_output", "message"}
+	if strings.Join(types, ",") != strings.Join(want, ",") {
+		t.Fatalf("input types = %v, want %v", types, want)
+	}
+	if req.Input[1]["encrypted_content"] != "ENC" {
+		t.Fatalf("encrypted reasoning not replayed: %v", req.Input[1])
 	}
 }

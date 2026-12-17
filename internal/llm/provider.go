@@ -520,6 +520,7 @@ func readChatCompletionsStreamFull(body io.Reader, h Handler) (Completion, error
 		args     []byte
 	}
 	var calls []*pendingCall
+	var responseItems []json.RawMessage
 
 	err := ScanSSE(body, func(data string) error {
 		if h.OnRawFrame != nil {
@@ -548,12 +549,18 @@ func readChatCompletionsStreamFull(body io.Reader, h Handler) (Completion, error
 				FinishReason string `json:"finish_reason"`
 			} `json:"choices"`
 			Usage *Usage `json:"usage"`
+			// ResponseItems is lemon-chat's own extension, added to the
+			// final frame by ResponsesToChatSSE.
+			ResponseItems []json.RawMessage `json:"response_items"`
 		}
 		if json.Unmarshal([]byte(data), &chunk) != nil {
 			return nil
 		}
 		if chunk.Usage != nil {
 			usage = chunk.Usage
+		}
+		if chunk.ResponseItems != nil {
+			responseItems = chunk.ResponseItems
 		}
 		if len(chunk.Choices) == 0 {
 			return nil
@@ -601,6 +608,9 @@ func readChatCompletionsStreamFull(body io.Reader, h Handler) (Completion, error
 		return Completion{}, fmt.Errorf("stream read failed: %w", err)
 	}
 	comp := Completion{Content: string(text), Thinking: string(thinking), Usage: usage, FinishReason: finishReason}
+	if err == nil {
+		comp.ResponseItems = responseItems
+	}
 	for _, c := range calls {
 		comp.ToolCalls = append(comp.ToolCalls, ToolCall{ID: c.id, Name: c.name, Arguments: string(c.args)})
 	}

@@ -1196,8 +1196,8 @@ function getCtxModal() {
   eyebrow.className = 'md-modal-eyebrow';
   eyebrow.textContent = 'LLM context';
 
-  // Reasoning is usually not part of the model input, but it is handy in an
-  // export. For models that preserve reasoning it is sent, so the toggle is hidden.
+  // Reasoning the model is sent back (reasoning_content) always shows; the
+  // toggle adds the rest, which is not model input but handy in an export.
   const reasoningLabel = document.createElement('label');
   reasoningLabel.className = 'ctx-reasoning-toggle';
   const reasoningBox = document.createElement('input');
@@ -1258,19 +1258,19 @@ function getCtxModal() {
   dialog.appendChild(head);
   dialog.appendChild(body);
 
-  _ctxModal = { overlay, open, close, body, reasoningBox, reasoningLabel, _messages: null, _reasoning: [], _reasoningSent: false };
+  _ctxModal = { overlay, open, close, body, reasoningBox, _messages: null, _reasoning: [] };
   return _ctxModal;
 }
 
 // ctxExportMessages returns the context messages, with each assistant turn's
 // stored reasoning merged in as a "reasoning" field when the toggle is on.
-// When the reasoning was sent, the messages already carry reasoning_content.
+// Messages whose reasoning was sent already carry it as reasoning_content.
 function ctxExportMessages() {
   const modal = _ctxModal;
-  if (modal._reasoningSent || !modal.reasoningBox.checked) return modal._messages;
+  if (!modal.reasoningBox.checked) return modal._messages;
   return modal._messages.map((msg, i) => {
     const reasoning = modal._reasoning[i];
-    if (!reasoning) return msg;
+    if (!reasoning || msg.reasoning_content) return msg;
     const { role, ...rest } = msg;
     return { role, reasoning, ...rest };
   });
@@ -1279,7 +1279,7 @@ function ctxExportMessages() {
 function renderCtxMessages() {
   const modal = _ctxModal;
   if (!modal?._messages) return;
-  const showReasoning = modal._reasoningSent || modal.reasoningBox.checked;
+  const showUnsent = modal.reasoningBox.checked;
   modal.body.innerHTML = '';
   modal._messages.forEach((msg, i) => {
     const block = document.createElement('div');
@@ -1293,7 +1293,7 @@ function renderCtxMessages() {
     block.appendChild(roleEl);
 
     const reasoning = modal._reasoning[i];
-    if (showReasoning && reasoning) {
+    if (reasoning && (msg.reasoning_content || showUnsent)) {
       const pre = document.createElement('pre');
       pre.className = 'ctx-msg-content ctx-msg-reasoning';
       pre.textContent = reasoning;
@@ -1327,11 +1327,9 @@ async function openCtxModal(convId, msgId) {
   modal.body.innerHTML = '<p class="ctx-modal-loading">Loading…</p>';
   modal.open();
   try {
-    const { messages, reasoning, reasoning_sent } = await msgApi.context(convId, msgId);
+    const { messages, reasoning } = await msgApi.context(convId, msgId);
     modal._messages = messages;
     modal._reasoning = reasoning || [];
-    modal._reasoningSent = !!reasoning_sent;
-    modal.reasoningLabel.hidden = modal._reasoningSent;
     renderCtxMessages();
   } catch (err) {
     modal.body.innerHTML = `<p class="ctx-modal-loading">Failed to load context: ${escapeHtml(err.message)}</p>`;
