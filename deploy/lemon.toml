@@ -65,6 +65,11 @@ api_base = "http://ai.lemon.com:8008/v1"
 name     = "ollama"
 api_base = "http://ai.lemon.com:11434/v1"
 
+# ai3 (Strix Halo): Gufo serving Qwen3.8 Flash Next. No auth; one request at a time.
+[[model_server]]
+name     = "ai3"
+api_base = "http://ai3.lemon.com:8080/v1"
+
 # Restricted servers cost money: only admins and users granted "Restricted
 # models" on the admin users page can use them.
 [[model_server]]
@@ -176,6 +181,13 @@ name         = "gemma4-31b"
 display_name = "Gemma 4"
 model_server = "lemon"
 vision       = true
+modes        = ["chat"]
+
+[[model]]
+name         = "qwen-flash-next"
+id           = "flash-next"
+display_name = "Qwen3.8 Flash Next"
+model_server = "ai3"
 modes        = ["chat"]
 
 [[model]]
