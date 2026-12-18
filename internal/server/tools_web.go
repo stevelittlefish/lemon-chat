@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -25,9 +24,6 @@ const webToolRequestTimeout = 30 * time.Second
 // fetchedPages keeps pages fetch_url has read, per conversation, so reading
 // a section or searching a page doesn't download it again.
 var fetchedPages = webpage.NewCache(time.Hour, 64<<20)
-
-// maxFetchBody is the most of a response fetch_url reads.
-const maxFetchBody = 5 << 20
 
 // looseString accepts a JSON string or number (models send section "3" as
 // either).
@@ -119,65 +115,28 @@ func executeFetchURL(argsJSON string, tctx ToolContext) (string, error) {
 	return page.Outline(), nil
 }
 
-// fetchPage downloads a page and splits it into sections.
+// fetchPage downloads a page and splits it into sections, turning failures
+// into messages that tell the model what to say.
 func fetchPage(pageURL string, client *http.Client) (*webpage.Entry, error) {
-	fetchCtx, cancel := context.WithTimeout(context.Background(), webToolRequestTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), webToolRequestTimeout)
 	defer cancel()
-
-	req, err := http.NewRequestWithContext(fetchCtx, "GET", pageURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("invalid URL %q: %w", pageURL, err)
+	entry, err := webpage.Fetch(ctx, client, pageURL)
+	if err == nil {
+		return entry, nil
 	}
-	req.Header.Set("User-Agent", netguard.UserAgent)
-	req.Header.Set("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5")
-
-	if client == nil {
-		client = http.DefaultClient
-	}
-	resp, err := client.Do(req)
-	if errors.Is(err, netguard.ErrBlocked) {
-		return nil, fmt.Errorf("refused to fetch %q: it points at a private or local network address, which fetch_url is not allowed to reach — tell the user", pageURL)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("could not fetch %q: %w — tell the user the page could not be retrieved and suggest checking the URL", pageURL, err)
-	}
-	defer resp.Body.Close()
-
-	if resp.Header.Get("Cf-Mitigated") == "challenge" {
-		return nil, fmt.Errorf("%q is behind a bot check (Cloudflare) that only a real web browser can pass, so fetch_url can't read it — tell the user, and try another page if one covers the same thing", pageURL)
-	}
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("server returned HTTP %d for %q — tell the user the page could not be retrieved (HTTP %d)", resp.StatusCode, pageURL, resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchBody))
-	if err != nil {
-		return nil, fmt.Errorf("could not read response from %q: %w", pageURL, err)
-	}
-	finalURL := pageURL
-	if resp.Request != nil && resp.Request.URL != nil {
-		finalURL = resp.Request.URL.String()
-	}
-
-	ctype := resp.Header.Get("Content-Type")
-	if ctype == "" {
-		ctype = http.DetectContentType(body)
-	}
-	mediaType, _, _ := mime.ParseMediaType(ctype)
-	raw := strings.ToValidUTF8(string(body), "\uFFFD")
-
-	var page *webpage.Page
+	var httpErr *webpage.HTTPError
+	var typeErr *webpage.UnsupportedTypeError
 	switch {
-	case mediaType == "text/html" || mediaType == "application/xhtml+xml":
-		page = webpage.Parse(raw, finalURL)
-	case strings.HasPrefix(mediaType, "text/") || mediaType == "application/json" ||
-		strings.HasSuffix(mediaType, "+json") || strings.HasSuffix(mediaType, "xml") ||
-		mediaType == "application/javascript":
-		page = webpage.PlainText(raw, finalURL)
-	default:
-		return nil, fmt.Errorf("%q is a %s file, which fetch_url can't read — tell the user", pageURL, mediaType)
+	case errors.Is(err, netguard.ErrBlocked):
+		return nil, fmt.Errorf("refused to fetch %q: it points at a private or local network address, which fetch_url is not allowed to reach — tell the user", pageURL)
+	case errors.Is(err, webpage.ErrChallenge):
+		return nil, fmt.Errorf("%q is behind a bot check (Cloudflare) that only a real web browser can pass, so fetch_url can't read it — tell the user, and try another page if one covers the same thing", pageURL)
+	case errors.As(err, &httpErr):
+		return nil, fmt.Errorf("server returned HTTP %d for %q — tell the user the page could not be retrieved (HTTP %d)", httpErr.Status, pageURL, httpErr.Status)
+	case errors.As(err, &typeErr):
+		return nil, fmt.Errorf("%q is a %s file, which fetch_url can't read — tell the user", pageURL, typeErr.MediaType)
 	}
-	return &webpage.Entry{Page: page, Raw: raw}, nil
+	return nil, fmt.Errorf("could not fetch %q: %w — tell the user the page could not be retrieved and suggest checking the URL", pageURL, err)
 }
 
 func executeSearXNG(argsJSON string, tctx ToolContext) (string, error) {

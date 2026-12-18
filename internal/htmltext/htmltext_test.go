@@ -24,27 +24,3 @@ func TestStripDoesNotUnescapeEntities(t *testing.T) {
 		t.Errorf("Strip = %q, want %q", got, "Tom &amp; Jerry")
 	}
 }
-
-func TestStripStructuredPreservesParagraphs(t *testing.T) {
-	in := "<h1>Title</h1><p>First para.</p><p>Second para.</p>"
-	got := StripStructured(in)
-	want := "Title\n\nFirst para.\n\nSecond para."
-	if got != want {
-		t.Errorf("StripStructured = %q, want %q", got, want)
-	}
-}
-
-func TestStripStructuredUnescapesEntities(t *testing.T) {
-	if got := StripStructured("<p>Tom &amp; Jerry</p>"); got != "Tom & Jerry" {
-		t.Errorf("StripStructured = %q, want %q", got, "Tom & Jerry")
-	}
-}
-
-func TestStripStructuredDropsChromeAndCollapsesBlankRuns(t *testing.T) {
-	in := "<nav>menu menu</nav><p>Body</p>\n\n\n\n<footer>foot</footer>"
-	got := StripStructured(in)
-	want := "Body"
-	if got != want {
-		t.Errorf("StripStructured = %q, want %q", got, want)
-	}
-}

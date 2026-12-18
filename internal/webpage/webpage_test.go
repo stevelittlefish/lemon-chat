@@ -263,3 +263,13 @@ func TestCache(t *testing.T) {
 		t.Error("page didn't expire")
 	}
 }
+
+func TestTextWithoutLinks(t *testing.T) {
+	p := Parse(`<html><body><main><p>See <a href="/a(1)">the [first] one</a> and <a href="https://x.example/">x</a>.</p></main></body></html>`, "https://example.com/")
+	if got := p.Text(false); got != "See the [first] one and x." {
+		t.Errorf("Text(false) = %q", got)
+	}
+	if got := p.Text(true); !strings.Contains(got, "[the [first\\] one](/a%281%29)") {
+		t.Errorf("Text(true) = %q", got)
+	}
+}

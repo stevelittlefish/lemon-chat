@@ -16,6 +16,7 @@ import (
 type Page struct {
 	URL      string // final URL, after redirects
 	Title    string
+	Image    string // og:image, if the page names one
 	Sections []Section
 	// NoHeadings is true when the page had no usable headings and its
 	// sections are numbered chunks of the text.
@@ -135,6 +136,13 @@ func Parse(doc string, pageURL string) *Page {
 	}
 
 	p := &Page{URL: pageURL, Title: collapse(textOf(find(root, func(n *html.Node) bool { return n.DataAtom == atom.Title })))}
+
+	if m := find(root, func(n *html.Node) bool {
+		v, _ := attr(n, "property")
+		return n.DataAtom == atom.Meta && v == "og:image"
+	}); m != nil {
+		p.Image, _ = attr(m, "content")
+	}
 
 	content, inRoot := contentRoot(root)
 	r := &renderer{base: base}

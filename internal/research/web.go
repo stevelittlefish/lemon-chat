@@ -3,85 +3,53 @@ package research
 import (
 	"context"
 	"fmt"
-	"html"
-	"io"
-	"net/http"
-	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
-	"github.com/stevelittlefish/lemon-chat/internal/htmltext"
-	"github.com/stevelittlefish/lemon-chat/internal/netguard"
+	"github.com/stevelittlefish/lemon-chat/internal/webpage"
 )
 
 const webpageFetchTimeout = 10 * time.Second
 
-type webpage struct {
+type fetchedPage struct {
 	Content string
 	Title   string
 	OGImage string
 }
 
-var (
-	reWebTitle   = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
-	reWebOGImage = regexp.MustCompile(`(?is)<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']|<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']`)
-)
-
-// fetchWebpage fetches a URL and returns cleaned text content, preserving
-// paragraph boundaries as blank lines (the truncation logic relies on them).
-func (r *Researcher) fetchWebpage(ctx context.Context, pageURL string) (*webpage, error) {
+// fetchWebpage fetches a URL and returns its text, parsed by the webpage
+// package (page chrome dropped, links as plain text, markdown headings,
+// paragraphs separated by blank lines for truncateContent to cut on).
+func (r *Researcher) fetchWebpage(ctx context.Context, pageURL string) (*fetchedPage, error) {
 	callCtx, cancel := context.WithTimeout(ctx, webpageFetchTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(callCtx, "GET", pageURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("invalid URL: %w", err)
-	}
-	req.Header.Set("User-Agent", netguard.UserAgent)
-
-	client := r.cfg.FetchClient
-	if client == nil {
-		client = http.DefaultClient
-	}
-	resp, err := client.Do(req)
+	entry, err := webpage.Fetch(callCtx, r.cfg.FetchClient, pageURL)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 5*1024*1024))
-	if err != nil {
-		return nil, fmt.Errorf("read body: %w", err)
-	}
-	raw := string(body)
-
-	page := &webpage{}
-	if m := reWebTitle.FindStringSubmatch(raw); m != nil {
-		page.Title = strings.TrimSpace(html.UnescapeString(m[1]))
-	}
-	if m := reWebOGImage.FindStringSubmatch(raw); m != nil {
-		if m[1] != "" {
-			page.OGImage = m[1]
-		} else {
-			page.OGImage = m[2]
-		}
-	}
-
-	page.Content = htmltext.StripStructured(raw)
-	return page, nil
+	p := entry.Page
+	return &fetchedPage{Content: p.Text(false), Title: p.Title, OGImage: p.Image}, nil
 }
 
-// truncateContent cuts content to maxChars, preferring the last paragraph
-// break that falls after 80% of the limit.
+// truncateContent cuts content to maxChars characters, preferring the last
+// paragraph break that falls after 80% of the limit. It never splits a
+// character.
 func truncateContent(content string, maxChars int) string {
-	if len(content) <= maxChars {
+	if utf8.RuneCountInString(content) <= maxChars {
 		return content
 	}
-	cut := content[:maxChars]
-	if idx := strings.LastIndex(cut, "\n\n"); idx > maxChars*8/10 {
+	cut := content
+	n := 0
+	for i := range content {
+		if n == maxChars {
+			cut = content[:i]
+			break
+		}
+		n++
+	}
+	if idx := strings.LastIndex(cut, "\n\n"); idx > len(cut)*8/10 {
 		return cut[:idx]
 	}
 	return cut

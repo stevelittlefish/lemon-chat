@@ -98,7 +98,7 @@ internal/
   debug/
     debug.go           # debug logging flag (debug.Enabled, debug.Log)
   htmltext/
-    htmltext.go        # HTML → plain text (snippet strip + structure-preserving)
+    htmltext.go        # HTML snippet → plain text (search snippets, titles)
   llm/
     provider.go        # Provider interface: streaming chat over chat-completions or Responses,
                        #   wire/error transcripts. All model calls go through this.
@@ -115,7 +115,7 @@ internal/
     researcher.go      # research engine: phase loop, state, checkpointing
     prompts.go         # all research prompts (ported from docs/deep_research_spec.html)
     llm.go             # LLM calls, think-tag stripping, robust JSON parsing, injection guard
-    web.go             # SearXNG search, page fetch, goal-based extraction
+    web.go             # page fetch (via internal/webpage), goal-based extraction
   searx/
     searx.go           # small SearXNG client
   server/
@@ -174,6 +174,7 @@ internal/
     render.go          # element → text rendering: lists, tables, code blocks, [text](url) links
     read.go            # outline, section reads (in parts), find, raw source parts
     cache.go           # fetched pages per conversation, in memory (1h after last use, 64 MB)
+    fetch.go           # page download shared by fetch_url and research (user agent, content types)
 static/
   index.html           # main chat app shell
   complete.html        # completions app shell
@@ -367,6 +368,7 @@ The research feature (reachable from `/menu` → research) runs iterative LLM-dr
 - Each job has a `mode` (`research` or `brainstorm`, picked from a dropdown on the form). Brainstorm mode is an ideation-driven variant: it skips classification, each round the model develops ideas and decides for itself whether to search the web (an empty query list means "no search this round" rather than "stop"), and it produces a structured design document instead of a cited report. The mode swaps in the `brainstorm*` prompts in `prompts.go`; the round dispatcher is `runOneRound` in `researcher.go`.
 - Jobs are rows in the `research_job` table. The engine checkpoints its full state (plan, evolving report, findings, queries, analyzed URLs, elapsed time) after planning and after every round; `Server.ResumeResearchJobs()` is called at startup and resumes any job left in `pending`/`running` from its last checkpoint, so a server crash mid-job loses at most one round.
 - Progress streams over SSE from `GET /api/research/{id}/events`; the run itself is detached from the HTTP request, so closing the page does not stop the job.
+- Pages are downloaded and parsed by `internal/webpage` (`webpage.Fetch`, shared with `fetch_url`): page chrome is dropped and links are kept as their text only (`Page.Text(false)`), so the `max_content_chars` budget goes on the article. Research still reads only that first stretch of a page, through one goal-based extraction call per page.
 - No research call (nor the HTML report) sends a temperature, so each model samples at its own recommended defaults; the per-call temperatures in the spec were dropped because reasoning models loop at low temperatures. Chat doesn't send one either; only completions does, from the user's slider.
 
 ## Not yet implemented

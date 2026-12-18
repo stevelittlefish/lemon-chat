@@ -34,7 +34,22 @@ func chunk(text string) []Section {
 	return out
 }
 
-var reLink = regexp.MustCompile(`\[([^\]]*)\]\([^)]*\)`)
+// reLink matches a link as the renderer writes it: "]" in the text is
+// escaped and the target has no spaces or parentheses.
+var reLink = regexp.MustCompile(`\[((?:[^\]\\]|\\.)*)\]\([^()\s]*\)`)
+
+// Text is the whole page with markdown headings. Without links, each link is
+// written as just its text.
+func (p *Page) Text(links bool) string {
+	t := p.fullText()
+	if !links {
+		t = reLink.ReplaceAllStringFunc(t, func(m string) string {
+			text := reLink.FindStringSubmatch(m)[1]
+			return strings.ReplaceAll(text, "\\]", "]")
+		})
+	}
+	return t
+}
 
 // preview is the start of a chunk's first line, with links as their text.
 func preview(s string, n int) string {
