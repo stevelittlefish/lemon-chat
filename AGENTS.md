@@ -360,6 +360,7 @@ The research feature (reachable from `/menu` → research) runs iterative LLM-dr
 - Each job has a `mode` (`research` or `brainstorm`, picked from a dropdown on the form). Brainstorm mode is an ideation-driven variant: it skips classification, each round the model develops ideas and decides for itself whether to search the web (an empty query list means "no search this round" rather than "stop"), and it produces a structured design document instead of a cited report. The mode swaps in the `brainstorm*` prompts in `prompts.go`; the round dispatcher is `runOneRound` in `researcher.go`.
 - Jobs are rows in the `research_job` table. The engine checkpoints its full state (plan, evolving report, findings, queries, analyzed URLs, elapsed time) after planning and after every round; `Server.ResumeResearchJobs()` is called at startup and resumes any job left in `pending`/`running` from its last checkpoint, so a server crash mid-job loses at most one round.
 - Progress streams over SSE from `GET /api/research/{id}/events`; the run itself is detached from the HTTP request, so closing the page does not stop the job.
+- No research call (nor the HTML report) sends a temperature, so each model samples at its own recommended defaults; the per-call temperatures in the spec were dropped because reasoning models loop at low temperatures. Chat doesn't send one either; only completions does, from the user's slider.
 
 ## Not yet implemented
 

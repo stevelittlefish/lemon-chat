@@ -32,14 +32,14 @@ type modelEndpoint struct {
 // llmCall makes a non-streaming chat completion request on the writer endpoint
 // (the strong job model) and returns the response content with any reasoning
 // blocks stripped.
-func (r *Researcher) llmCall(ctx context.Context, msgs []chatMsg, temperature float64, maxTokens int, timeout time.Duration) (string, error) {
-	return r.llmCallOn(ctx, r.writer, msgs, temperature, maxTokens, timeout)
+func (r *Researcher) llmCall(ctx context.Context, msgs []chatMsg, maxTokens int, timeout time.Duration) (string, error) {
+	return r.llmCallOn(ctx, r.writer, msgs, maxTokens, timeout)
 }
 
 // llmCallWorker is llmCall on the worker endpoint — the cheap/fast model used
 // for extraction and the mechanical phases (slug, classify, query-gen, decide).
-func (r *Researcher) llmCallWorker(ctx context.Context, msgs []chatMsg, temperature float64, maxTokens int, timeout time.Duration) (string, error) {
-	return r.llmCallOn(ctx, r.worker, msgs, temperature, maxTokens, timeout)
+func (r *Researcher) llmCallWorker(ctx context.Context, msgs []chatMsg, maxTokens int, timeout time.Duration) (string, error) {
+	return r.llmCallOn(ctx, r.worker, msgs, maxTokens, timeout)
 }
 
 // callAttempts is how many times a non-streaming research call is tried before
@@ -65,7 +65,7 @@ func callBackoff(retry int) time.Duration {
 	return base + jitter
 }
 
-func (r *Researcher) llmCallOn(ctx context.Context, ep modelEndpoint, msgs []chatMsg, temperature float64, maxTokens int, timeout time.Duration) (string, error) {
+func (r *Researcher) llmCallOn(ctx context.Context, ep modelEndpoint, msgs []chatMsg, maxTokens int, timeout time.Duration) (string, error) {
 	var lastErr error
 	for attempt := 0; attempt < callAttempts; attempt++ {
 		if attempt > 0 {
@@ -75,7 +75,7 @@ func (r *Researcher) llmCallOn(ctx context.Context, ep modelEndpoint, msgs []cha
 			case <-time.After(callBackoff(attempt)):
 			}
 		}
-		out, err := r.llmCallOnce(ctx, ep, msgs, temperature, maxTokens, timeout)
+		out, err := r.llmCallOnce(ctx, ep, msgs, maxTokens, timeout)
 		if err == nil {
 			return out, nil
 		}
@@ -113,13 +113,12 @@ func retryable(ctx context.Context, err error) bool {
 	return true
 }
 
-func (r *Researcher) llmCallOnce(ctx context.Context, ep modelEndpoint, msgs []chatMsg, temperature float64, maxTokens int, timeout time.Duration) (string, error) {
+func (r *Researcher) llmCallOnce(ctx context.Context, ep modelEndpoint, msgs []chatMsg, maxTokens int, timeout time.Duration) (string, error) {
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	temp := temperature
 	result, err := ep.Provider.Stream(callCtx, llm.Request{
-		Model: ep.Model, Messages: msgs, MaxTokens: maxTokens, Temperature: &temp, CacheKey: r.cfg.CacheKey,
+		Model: ep.Model, Messages: msgs, MaxTokens: maxTokens, CacheKey: r.cfg.CacheKey,
 	}, llm.Handler{ErrorLog: r.cfg.ErrorLog})
 	if err != nil {
 		return "", err
@@ -132,15 +131,15 @@ func (r *Researcher) llmCallOnce(ctx context.Context, ep modelEndpoint, msgs []c
 // 250ms with the number of characters generated so far and the tail of the
 // output, so long generations (synthesis, final report) can show live
 // progress instead of appearing stuck.
-func (r *Researcher) llmCallStream(ctx context.Context, msgs []chatMsg, temperature float64, maxTokens int, timeout time.Duration, onDelta func(generated int, tail string)) (string, error) {
-	out, _, err := r.llmCallStreamFinish(ctx, msgs, temperature, maxTokens, timeout, onDelta)
+func (r *Researcher) llmCallStream(ctx context.Context, msgs []chatMsg, maxTokens int, timeout time.Duration, onDelta func(generated int, tail string)) (string, error) {
+	out, _, err := r.llmCallStreamFinish(ctx, msgs, maxTokens, timeout, onDelta)
 	return out, err
 }
 
 // llmCallStreamFinish is llmCallStream that also returns the provider's finish
 // reason, so callers that care about truncation (synthesis) can react to a
 // "length" stop without every other caller having to thread the value through.
-func (r *Researcher) llmCallStreamFinish(ctx context.Context, msgs []chatMsg, temperature float64, maxTokens int, timeout time.Duration, onDelta func(generated int, tail string)) (string, string, error) {
+func (r *Researcher) llmCallStreamFinish(ctx context.Context, msgs []chatMsg, maxTokens int, timeout time.Duration, onDelta func(generated int, tail string)) (string, string, error) {
 	var lastErr error
 	for attempt := 0; attempt < callAttempts; attempt++ {
 		if attempt > 0 {
@@ -150,7 +149,7 @@ func (r *Researcher) llmCallStreamFinish(ctx context.Context, msgs []chatMsg, te
 			case <-time.After(callBackoff(attempt)):
 			}
 		}
-		out, finish, err := r.streamOnce(ctx, msgs, temperature, maxTokens, timeout, onDelta)
+		out, finish, err := r.streamOnce(ctx, msgs, maxTokens, timeout, onDelta)
 		if err == nil {
 			return out, finish, nil
 		}
@@ -172,7 +171,7 @@ func (r *Researcher) llmCallStreamFinish(ctx context.Context, msgs []chatMsg, te
 }
 
 // streamOnce is a single streaming attempt for llmCallStreamFinish.
-func (r *Researcher) streamOnce(ctx context.Context, msgs []chatMsg, temperature float64, maxTokens int, timeout time.Duration, onDelta func(generated int, tail string)) (string, string, error) {
+func (r *Researcher) streamOnce(ctx context.Context, msgs []chatMsg, maxTokens int, timeout time.Duration, onDelta func(generated int, tail string)) (string, string, error) {
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -186,9 +185,8 @@ func (r *Researcher) streamOnce(ctx context.Context, msgs []chatMsg, temperature
 			onDelta(full.Len(), tailOf(full.String(), 300))
 		}
 	}
-	temp := temperature
 	result, err := ep.Provider.Stream(callCtx, llm.Request{
-		Model: ep.Model, Messages: msgs, MaxTokens: maxTokens, Temperature: &temp, CacheKey: r.cfg.CacheKey,
+		Model: ep.Model, Messages: msgs, MaxTokens: maxTokens, CacheKey: r.cfg.CacheKey,
 	}, llm.Handler{OnText: onText, ErrorLog: r.cfg.ErrorLog})
 	if err != nil {
 		return "", "", err

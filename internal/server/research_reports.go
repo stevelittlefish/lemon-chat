@@ -324,7 +324,6 @@ func (s *Server) generateReportHTML(ctx context.Context, model, title, markdown,
 		{Role: "system", Content: reportHTMLSystemPrompt},
 		{Role: "user", Content: userPrompt},
 	}
-	temperature := 0.7
 	provider := llm.NewProvider(s.modelClient, modelServer, s.tokenSource(modelServer), s.oauthAccountID(modelServer))
 
 	var generated strings.Builder
@@ -345,10 +344,9 @@ func (s *Server) generateReportHTML(ctx context.Context, model, title, markdown,
 			onProgress(generated.Len(), tail)
 		}
 		completion, err := provider.Stream(ctx, llm.Request{
-			Model:       s.cfg.ProviderModelID(model),
-			Messages:    messages,
-			MaxTokens:   s.cfg.Research.HTMLReportTokens,
-			Temperature: &temperature,
+			Model:     s.cfg.ProviderModelID(model),
+			Messages:  messages,
+			MaxTokens: s.cfg.Research.HTMLReportTokens,
 		}, llm.Handler{OnText: onText})
 		totalCost = addCost(totalCost, completion.UsageCost())
 		if err != nil {

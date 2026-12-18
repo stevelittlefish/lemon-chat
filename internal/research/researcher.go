@@ -711,7 +711,7 @@ func (r *Researcher) generateSlug(ctx context.Context) string {
 	if source == "" {
 		source = r.cfg.Query
 	}
-	out, err := r.llmCallWorker(ctx, []chatMsg{{Role: "user", Content: fmt.Sprintf(slugPrompt, source)}}, 0.2, 64, planningTimeout)
+	out, err := r.llmCallWorker(ctx, []chatMsg{{Role: "user", Content: fmt.Sprintf(slugPrompt, source)}}, 64, planningTimeout)
 	if err == nil {
 		if slug := normalizeSlug(out); slug != "" {
 			return slug
@@ -752,7 +752,7 @@ func normalizeSlug(value string) string {
 func (r *Researcher) plan(ctx context.Context) string {
 	if r.brainstorm() {
 		prompt := currentDateContext(r.cfg.Location) + fmt.Sprintf(brainstormPlanPrompt, r.cfg.Query)
-		out, err := r.llmCall(ctx, []chatMsg{{Role: "user", Content: prompt}}, 0.6, 1024, planningTimeout)
+		out, err := r.llmCall(ctx, []chatMsg{{Role: "user", Content: prompt}}, 1024, planningTimeout)
 		if err != nil {
 			r.progress(Progress{Phase: "warning", Message: "planning failed: " + err.Error()})
 			return ""
@@ -760,7 +760,7 @@ func (r *Researcher) plan(ctx context.Context) string {
 		return stripToolCalls(out)
 	}
 	prompt := currentDateContext(r.cfg.Location) + fmt.Sprintf(researchPlanPrompt, r.cfg.Query)
-	out, err := r.llmCall(ctx, []chatMsg{{Role: "user", Content: prompt}}, 0.3, 1024, planningTimeout)
+	out, err := r.llmCall(ctx, []chatMsg{{Role: "user", Content: prompt}}, 1024, planningTimeout)
 	if err != nil {
 		r.progress(Progress{Phase: "warning", Message: "planning failed: " + err.Error()})
 		return ""
@@ -784,7 +784,7 @@ func (r *Researcher) plan(ctx context.Context) string {
 // "general" value also marks the job as classified so a resumed run does not
 // repeat this phase.
 func (r *Researcher) classify(ctx context.Context) string {
-	out, err := r.llmCallWorker(ctx, []chatMsg{{Role: "user", Content: fmt.Sprintf(classifyPrompt, r.cfg.Query)}}, 0, 20, classifyTimeout)
+	out, err := r.llmCallWorker(ctx, []chatMsg{{Role: "user", Content: fmt.Sprintf(classifyPrompt, r.cfg.Query)}}, 20, classifyTimeout)
 	if err != nil {
 		return "general"
 	}
@@ -803,7 +803,7 @@ func (r *Researcher) classify(ctx context.Context) string {
 // classifyBrainstorm returns the output format for a brainstorm run, defaulting
 // to "design-doc" when no other format fits. Mirrors classify for research mode.
 func (r *Researcher) classifyBrainstorm(ctx context.Context) string {
-	out, err := r.llmCallWorker(ctx, []chatMsg{{Role: "user", Content: fmt.Sprintf(brainstormClassifyPrompt, r.cfg.Query)}}, 0, 20, classifyTimeout)
+	out, err := r.llmCallWorker(ctx, []chatMsg{{Role: "user", Content: fmt.Sprintf(brainstormClassifyPrompt, r.cfg.Query)}}, 20, classifyTimeout)
 	if err != nil {
 		return "design-doc"
 	}
@@ -870,7 +870,7 @@ func (r *Researcher) generateQueries(ctx context.Context, round, creativity int)
 			fmt.Sprintf(queryGenPrompt, r.cfg.Query, r.state.Plan, report, round, numQueries, instruction)
 	}
 
-	out, err := r.llmCallWorker(ctx, []chatMsg{{Role: "user", Content: prompt}}, 0.5, 4096, queryTimeout)
+	out, err := r.llmCallWorker(ctx, []chatMsg{{Role: "user", Content: prompt}}, 4096, queryTimeout)
 	if err != nil {
 		r.progress(Progress{Phase: "warning", Round: round, Message: "query generation failed: " + err.Error()})
 		return nil, err
@@ -1098,7 +1098,7 @@ func (r *Researcher) synthesize(ctx context.Context, round int, newFindings []Fi
 	// A no-op during a live run (no report instruction is set); during report
 	// resynthesis it lets the user's rewrite prompt steer what each fold retains.
 	prompt += r.reportInstructionSuffix()
-	out, finish, err := r.llmCallStreamFinish(ctx, []chatMsg{{Role: "user", Content: prompt}}, 0.3, r.cfg.SynthesisTokens, synthesisTimeout,
+	out, finish, err := r.llmCallStreamFinish(ctx, []chatMsg{{Role: "user", Content: prompt}}, r.cfg.SynthesisTokens, synthesisTimeout,
 		func(generated int, tail string) {
 			r.progress(Progress{Phase: "analyzing", Round: round, TotalFindings: len(r.state.Findings), Generated: generated, Snippet: tail})
 		})
@@ -1141,7 +1141,7 @@ func (r *Researcher) shouldStop(ctx context.Context, round int) bool {
 	// and costs nothing extra — so give generous headroom (the working summary is
 	// large by the late rounds, and reasoning grows with it) rather than risk a
 	// cut-off. This call runs at most MaxRounds times per job, so it is cheap.
-	out, err := r.llmCallWorker(ctx, []chatMsg{{Role: "user", Content: prompt}}, 0.1, 16384, stopTimeout)
+	out, err := r.llmCallWorker(ctx, []chatMsg{{Role: "user", Content: prompt}}, 16384, stopTimeout)
 	if err != nil {
 		return false
 	}
@@ -1182,7 +1182,7 @@ func (r *Researcher) finalReport(ctx context.Context) string {
 	onDelta := func(generated int, tail string) {
 		r.progress(Progress{Phase: "writing", TotalFindings: len(r.state.Findings), Generated: generated, Snippet: tail})
 	}
-	report, err := r.llmCallStream(ctx, []chatMsg{{Role: "user", Content: prompt}}, 0.3, r.cfg.FinalReportTokens, synthesisTimeout, onDelta)
+	report, err := r.llmCallStream(ctx, []chatMsg{{Role: "user", Content: prompt}}, r.cfg.FinalReportTokens, synthesisTimeout, onDelta)
 	if err != nil || report == "" {
 		// Never return empty — fall back to the evolving synthesis.
 		return r.state.Report
@@ -1195,7 +1195,7 @@ func (r *Researcher) finalReport(ctx context.Context) string {
 			{Role: "user", Content: prompt},
 			{Role: "assistant", Content: report},
 			{Role: "user", Content: expandReportPrompt},
-		}, 0.4, r.cfg.FinalReportTokens, synthesisTimeout, onDelta)
+		}, r.cfg.FinalReportTokens, synthesisTimeout, onDelta)
 		if err == nil && len(expanded) > len(report) {
 			report = expanded
 		}
@@ -1219,7 +1219,7 @@ func (r *Researcher) finalBrainstorm(ctx context.Context) string {
 	onDelta := func(generated int, tail string) {
 		r.progress(Progress{Phase: "writing", TotalFindings: len(r.state.Findings), Generated: generated, Snippet: tail})
 	}
-	report, err := r.llmCallStream(ctx, []chatMsg{{Role: "user", Content: prompt}}, 0.5, r.cfg.FinalReportTokens, synthesisTimeout, onDelta)
+	report, err := r.llmCallStream(ctx, []chatMsg{{Role: "user", Content: prompt}}, r.cfg.FinalReportTokens, synthesisTimeout, onDelta)
 	if err != nil || report == "" {
 		// Never return empty — fall back to the evolving design doc.
 		return r.state.Report
@@ -1353,7 +1353,7 @@ func (r *Researcher) outline(ctx context.Context) []reportSection {
 
 // parseOutline runs one outline LLM call and parses {"sections": [...]}.
 func (r *Researcher) parseOutline(ctx context.Context, prompt string) []reportSection {
-	out, err := r.llmCall(ctx, []chatMsg{{Role: "user", Content: prompt}}, 0.3, 1024, planningTimeout)
+	out, err := r.llmCall(ctx, []chatMsg{{Role: "user", Content: prompt}}, 1024, planningTimeout)
 	if err != nil {
 		return nil
 	}
@@ -1400,7 +1400,7 @@ func (r *Researcher) writeSection(ctx context.Context, sec reportSection, outlin
 	onDelta := func(generated int, tail string) {
 		r.progress(Progress{Phase: "writing", TotalFindings: len(r.state.Findings), Generated: generated, Snippet: tail})
 	}
-	out, err := r.llmCallStream(ctx, []chatMsg{{Role: "user", Content: prompt}}, 0.4, r.cfg.FinalReportTokens, synthesisTimeout, onDelta)
+	out, err := r.llmCallStream(ctx, []chatMsg{{Role: "user", Content: prompt}}, r.cfg.FinalReportTokens, synthesisTimeout, onDelta)
 	if err != nil || strings.TrimSpace(out) == "" {
 		return ""
 	}
@@ -1422,7 +1422,7 @@ func (r *Researcher) gluePart(ctx context.Context, outline, report, instruction 
 		tmpl = brainstormGluePartPrompt
 	}
 	prompt := fmt.Sprintf(tmpl, r.cfg.Query, outline, report, instruction)
-	out, err := r.llmCall(ctx, []chatMsg{{Role: "user", Content: prompt}}, 0.3, 1500, synthesisTimeout)
+	out, err := r.llmCall(ctx, []chatMsg{{Role: "user", Content: prompt}}, 1500, synthesisTimeout)
 	if err != nil {
 		return ""
 	}

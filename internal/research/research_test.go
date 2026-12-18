@@ -488,10 +488,12 @@ func TestNormalizeSlug(t *testing.T) {
 type stubProvider struct {
 	errs  []error
 	calls int
+	last  llm.Request
 }
 
 func (p *stubProvider) Stream(ctx context.Context, req llm.Request, h llm.Handler) (llm.Completion, error) {
 	p.calls++
+	p.last = req
 	if p.calls <= len(p.errs) {
 		return llm.Completion{}, p.errs[p.calls-1]
 	}
@@ -499,6 +501,19 @@ func (p *stubProvider) Stream(ctx context.Context, req llm.Request, h llm.Handle
 }
 
 func (p *stubProvider) ListModels(ctx context.Context) ([]string, error) { return nil, nil }
+
+// Research sends no temperature: each model samples at its own recommended
+// defaults (reasoning models loop at low temperatures).
+func TestLLMCallSendsNoTemperature(t *testing.T) {
+	p := &stubProvider{}
+	r := &Researcher{}
+	if _, err := r.llmCallOn(context.Background(), modelEndpoint{Model: "m", Provider: p}, nil, 10, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if p.last.Temperature != nil {
+		t.Errorf("temperature = %v, want none sent", *p.last.Temperature)
+	}
+}
 
 func TestLLMCallRetriesTransientErrors(t *testing.T) {
 	// A mid-stream server_error followed by a 503 should both be retried, and
@@ -508,7 +523,7 @@ func TestLLMCallRetriesTransientErrors(t *testing.T) {
 		&llm.StatusError{Status: 503, Body: "unavailable"},
 	}}
 	r := &Researcher{}
-	out, err := r.llmCallOn(context.Background(), modelEndpoint{Model: "m", Provider: p}, nil, 0, 10, time.Minute)
+	out, err := r.llmCallOn(context.Background(), modelEndpoint{Model: "m", Provider: p}, nil, 10, time.Minute)
 	if err != nil {
 		t.Fatalf("expected success after retries, got %v", err)
 	}
@@ -527,7 +542,7 @@ func TestLLMCallDoesNotRetryPermanentErrors(t *testing.T) {
 		&llm.StatusError{Status: 400, Body: "unknown model"},
 	}}
 	r := &Researcher{}
-	if _, err := r.llmCallOn(context.Background(), modelEndpoint{Model: "m", Provider: p}, nil, 0, 10, time.Minute); err == nil {
+	if _, err := r.llmCallOn(context.Background(), modelEndpoint{Model: "m", Provider: p}, nil, 10, time.Minute); err == nil {
 		t.Fatal("expected error")
 	}
 	if p.calls != 1 {
@@ -540,7 +555,7 @@ func TestLLMCallStopsWhenContextCancelled(t *testing.T) {
 	cancel()
 	p := &stubProvider{errs: []error{errors.New("boom")}}
 	r := &Researcher{}
-	if _, err := r.llmCallOn(ctx, modelEndpoint{Model: "m", Provider: p}, nil, 0, 10, time.Minute); err == nil {
+	if _, err := r.llmCallOn(ctx, modelEndpoint{Model: "m", Provider: p}, nil, 10, time.Minute); err == nil {
 		t.Fatal("expected error")
 	}
 	if p.calls != 1 {
