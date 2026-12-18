@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/stevelittlefish/lemon-chat/internal/netguard"
 )
 
 func TestFetchURLReadsPagesInPieces(t *testing.T) {
@@ -15,6 +17,9 @@ func TestFetchURLReadsPagesInPieces(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/article", func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
+		if ua := r.Header.Get("User-Agent"); ua != netguard.UserAgent {
+			t.Errorf("User-Agent = %q", ua)
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		fmt.Fprintf(w, `<html><head><title>Article</title></head><body><main>
 <h1>Article</h1><p>The opening paragraph of the article, long enough to count as prose for the outline's opening text.</p>
@@ -26,6 +31,10 @@ func TestFetchURLReadsPagesInPieces(t *testing.T) {
 	mux.HandleFunc("/other", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
 		fmt.Fprint(w, `<html><body><p>Other page text.</p></body></html>`)
+	})
+	mux.HandleFunc("/challenge", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cf-Mitigated", "challenge")
+		w.WriteHeader(http.StatusForbidden)
 	})
 	mux.HandleFunc("/file.zip", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/zip")
@@ -76,6 +85,9 @@ func TestFetchURLReadsPagesInPieces(t *testing.T) {
 
 	if _, err := executeFetchURL(`{"url":"`+u+`","section":"Nope"}`, tctx); err == nil {
 		t.Error("unknown section didn't fail")
+	}
+	if _, err := executeFetchURL(`{"url":"`+ts.URL+`/challenge"}`, tctx); err == nil || !strings.Contains(err.Error(), "bot check") {
+		t.Errorf("Cloudflare challenge: %v", err)
 	}
 	if _, err := executeFetchURL(`{"url":"`+ts.URL+`/file.zip"}`, tctx); err == nil || !strings.Contains(err.Error(), "application/zip") {
 		t.Errorf("zip file: %v", err)

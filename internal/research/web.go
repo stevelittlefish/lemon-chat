@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stevelittlefish/lemon-chat/internal/htmltext"
+	"github.com/stevelittlefish/lemon-chat/internal/netguard"
 )
 
 const webpageFetchTimeout = 10 * time.Second
@@ -36,7 +37,7 @@ func (r *Researcher) fetchWebpage(ctx context.Context, pageURL string) (*webpage
 	if err != nil {
 		return nil, fmt.Errorf("invalid URL: %w", err)
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36 lemon-chat/1.0")
+	req.Header.Set("User-Agent", netguard.UserAgent)
 
 	client := r.cfg.FetchClient
 	if client == nil {

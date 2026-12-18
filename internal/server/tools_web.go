@@ -128,7 +128,7 @@ func fetchPage(pageURL string, client *http.Client) (*webpage.Entry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid URL %q: %w", pageURL, err)
 	}
-	req.Header.Set("User-Agent", "lemon-chat/1.0")
+	req.Header.Set("User-Agent", netguard.UserAgent)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5")
 
 	if client == nil {
@@ -143,6 +143,9 @@ func fetchPage(pageURL string, client *http.Client) (*webpage.Entry, error) {
 	}
 	defer resp.Body.Close()
 
+	if resp.Header.Get("Cf-Mitigated") == "challenge" {
+		return nil, fmt.Errorf("%q is behind a bot check (Cloudflare) that only a real web browser can pass, so fetch_url can't read it — tell the user, and try another page if one covers the same thing", pageURL)
+	}
 	if resp.StatusCode >= 400 {
 		return nil, fmt.Errorf("server returned HTTP %d for %q — tell the user the page could not be retrieved (HTTP %d)", resp.StatusCode, pageURL, resp.StatusCode)
 	}

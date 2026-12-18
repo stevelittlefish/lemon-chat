@@ -15,6 +15,11 @@ import (
 	"time"
 )
 
+// UserAgent is sent when fetching model-chosen pages. It looks like a
+// browser, because some sites turn away clients they don't recognise, and
+// still names lemon-chat at the end.
+const UserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 lemon-chat/1.0"
+
 // ErrBlocked is returned (wrapped) when a connection to a non-public address
 // is refused.
 var ErrBlocked = errors.New("address is not public")
