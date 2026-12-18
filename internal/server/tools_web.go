@@ -7,85 +7,174 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/stevelittlefish/lemon-chat/internal/htmltext"
-	"github.com/stevelittlefish/lemon-chat/internal/llm"
 	"github.com/stevelittlefish/lemon-chat/internal/netguard"
 	"github.com/stevelittlefish/lemon-chat/internal/searx"
+	"github.com/stevelittlefish/lemon-chat/internal/webpage"
 )
 
 const webToolRequestTimeout = 30 * time.Second
 
+// fetchedPages keeps pages fetch_url has read, per conversation, so reading
+// a section or searching a page doesn't download it again.
+var fetchedPages = webpage.NewCache(time.Hour, 64<<20)
+
+// maxFetchBody is the most of a response fetch_url reads.
+const maxFetchBody = 5 << 20
+
+// looseString accepts a JSON string or number (models send section "3" as
+// either).
+type looseString string
+
+func (l *looseString) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err == nil {
+		*l = looseString(s)
+		return nil
+	}
+	var n json.Number
+	if err := json.Unmarshal(b, &n); err != nil {
+		return fmt.Errorf("expected a string or number")
+	}
+	*l = looseString(n.String())
+	return nil
+}
+
+// fetch_url reads a page in pieces: the first call returns its outline, then
+// the model reads sections or searches it (like Ctrl+F). Nothing goes
+// through a model: an earlier version had the chat model rewrite the first
+// 50,000 characters, which was slow, dropped the rest without saying so and
+// made up link targets.
 func executeFetchURL(argsJSON string, tctx ToolContext) (string, error) {
 	var args struct {
-		URL    string `json:"url"`
-		Source bool   `json:"source"`
+		URL     string      `json:"url"`
+		Section looseString `json:"section"`
+		Part    looseString `json:"part"`
+		Find    string      `json:"find"`
+		Source  bool        `json:"source"`
 	}
 	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
 		return "", fmt.Errorf("invalid args: %w", err)
 	}
-	if args.URL == "" {
+	pageURL := strings.TrimSpace(args.URL)
+	if pageURL == "" {
 		return "", fmt.Errorf("url is required")
 	}
+	part := 0
+	if p := strings.TrimSpace(string(args.Part)); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 {
+			return "", fmt.Errorf("part must be a number from 1")
+		}
+		part = n
+	}
 
-	log.Printf("Fetching URL url=%q source=%v", args.URL, args.Source)
+	// A link copied from a page's text can be written from the site root
+	// ("/wiki/X"); it belongs to the page read last.
+	if strings.HasPrefix(pageURL, "/") && !strings.HasPrefix(pageURL, "//") {
+		if latest := fetchedPages.Latest(tctx.ConversationID); latest != nil {
+			if base, err := url.Parse(latest.Page.URL); err == nil {
+				if u, err := base.Parse(pageURL); err == nil {
+					pageURL = u.String()
+				}
+			}
+		}
+	}
 
+	entry := fetchedPages.Get(tctx.ConversationID, pageURL)
+	cached := entry != nil
+	if entry == nil {
+		var err error
+		entry, err = fetchPage(pageURL, tctx.FetchClient)
+		if err != nil {
+			return "", err
+		}
+		fetchedPages.Put(tctx.ConversationID, pageURL, entry)
+	}
+	page := entry.Page
+
+	switch {
+	case args.Source:
+		log.Printf("Fetching URL source url=%q part=%d cached=%v", pageURL, part, cached)
+		return webpage.Source(entry.Raw, page.URL, part)
+	case strings.TrimSpace(args.Find) != "":
+		log.Printf("Fetching URL find url=%q find=%q cached=%v", pageURL, args.Find, cached)
+		return page.Find(args.Find), nil
+	case strings.TrimSpace(string(args.Section)) != "":
+		log.Printf("Fetching URL section url=%q section=%q part=%d cached=%v", pageURL, args.Section, part, cached)
+		i, err := page.FindSection(string(args.Section))
+		if err != nil {
+			return "", err
+		}
+		return page.Section(i, part)
+	}
+	log.Printf("Fetching URL outline url=%q cached=%v size=%d sections=%d", pageURL, cached, page.Size(), len(page.Sections))
+	return page.Outline(), nil
+}
+
+// fetchPage downloads a page and splits it into sections.
+func fetchPage(pageURL string, client *http.Client) (*webpage.Entry, error) {
 	fetchCtx, cancel := context.WithTimeout(context.Background(), webToolRequestTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(fetchCtx, "GET", args.URL, nil)
+	req, err := http.NewRequestWithContext(fetchCtx, "GET", pageURL, nil)
 	if err != nil {
-		return "", fmt.Errorf("invalid URL %q: %w", args.URL, err)
+		return nil, fmt.Errorf("invalid URL %q: %w", pageURL, err)
 	}
 	req.Header.Set("User-Agent", "lemon-chat/1.0")
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5")
 
-	client := tctx.FetchClient
 	if client == nil {
 		client = http.DefaultClient
 	}
 	resp, err := client.Do(req)
 	if errors.Is(err, netguard.ErrBlocked) {
-		return "", fmt.Errorf("refused to fetch %q: it points at a private or local network address, which fetch_url is not allowed to reach — tell the user", args.URL)
+		return nil, fmt.Errorf("refused to fetch %q: it points at a private or local network address, which fetch_url is not allowed to reach — tell the user", pageURL)
 	}
 	if err != nil {
-		return "", fmt.Errorf("could not fetch %q: %w — tell the user the page could not be retrieved and suggest checking the URL", args.URL, err)
+		return nil, fmt.Errorf("could not fetch %q: %w — tell the user the page could not be retrieved and suggest checking the URL", pageURL, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 400 {
-		return "", fmt.Errorf("server returned HTTP %d for %q — tell the user the page could not be retrieved (HTTP %d)", resp.StatusCode, args.URL, resp.StatusCode)
+		return nil, fmt.Errorf("server returned HTTP %d for %q — tell the user the page could not be retrieved (HTTP %d)", resp.StatusCode, pageURL, resp.StatusCode)
 	}
 
-	const maxBody = 5 * 1024 * 1024
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchBody))
 	if err != nil {
-		return "", fmt.Errorf("could not read response from %q: %w", args.URL, err)
+		return nil, fmt.Errorf("could not read response from %q: %w", pageURL, err)
+	}
+	finalURL := pageURL
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalURL = resp.Request.URL.String()
 	}
 
-	content := string(body)
-
-	if args.Source {
-		const maxSource = 100_000
-		if len(content) > maxSource {
-			content = content[:maxSource] + "\n\n[truncated — content exceeded 100,000 characters]"
-		}
-		return content, nil
+	ctype := resp.Header.Get("Content-Type")
+	if ctype == "" {
+		ctype = http.DetectContentType(body)
 	}
+	mediaType, _, _ := mime.ParseMediaType(ctype)
+	raw := strings.ToValidUTF8(string(body), "\uFFFD")
 
-	stripped := htmltext.Strip(content)
-	const maxStripped = 50_000
-	if len(stripped) > maxStripped {
-		stripped = stripped[:maxStripped] + "\n\n[truncated — page content exceeded 50,000 characters]"
+	var page *webpage.Page
+	switch {
+	case mediaType == "text/html" || mediaType == "application/xhtml+xml":
+		page = webpage.Parse(raw, finalURL)
+	case strings.HasPrefix(mediaType, "text/") || mediaType == "application/json" ||
+		strings.HasSuffix(mediaType, "+json") || strings.HasSuffix(mediaType, "xml") ||
+		mediaType == "application/javascript":
+		page = webpage.PlainText(raw, finalURL)
+	default:
+		return nil, fmt.Errorf("%q is a %s file, which fetch_url can't read — tell the user", pageURL, mediaType)
 	}
-
-	if tctx.Provider == nil {
-		return stripped, nil
-	}
-	return summariseHTML(stripped, tctx.ModelName, tctx.Provider, tctx.ResponseTimeout)
+	return &webpage.Entry{Page: page, Raw: raw}, nil
 }
 
 func executeSearXNG(argsJSON string, tctx ToolContext) (string, error) {
@@ -356,19 +445,4 @@ func executeWikipediaGetPage(argsJSON string, _ ToolContext) (string, error) {
 		return fmt.Sprintf("Section %q appears to be empty.", args.Section), nil
 	}
 	return strings.TrimSpace(htmltext.Strip(html)), nil
-}
-
-func summariseHTML(text, modelName string, provider llm.Provider, timeout time.Duration) (string, error) {
-	msgs := []llm.Message{
-		{Role: "system", Content: "Convert the following web page text to clean, well-structured markdown. Preserve headings, lists, links, and code blocks. Remove navigation, footer, and boilerplate text."},
-		{Role: "user", Content: text},
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-
-	comp, err := provider.Stream(ctx, llm.Request{Model: modelName, Messages: msgs}, llm.Handler{})
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(comp.Content), nil
 }

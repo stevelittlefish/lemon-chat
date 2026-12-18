@@ -212,24 +212,36 @@ Examples:
 	},
 	"fetch_url": {
 		DisplayName: "Fetch URL",
-		Summary:     "Fetches a URL and returns its content as markdown, or raw HTML if source is true.",
+		Summary:     "Reads a web page: its outline first, then the sections it needs or a search of the page.",
 		Group:       "General",
 		Order:       50,
 		Executor:    executeFetchURL,
 		Type:        "function",
 		Function: toolFunction{
 			Name:        "fetch_url",
-			Description: "Fetches the content of a URL. Returns a clean markdown summary by default. Set source to true to get the raw HTML source instead.",
+			Description: "Reads a web page. The first call returns the page's outline: its title, numbered sections with their sizes, and its opening text (a short page comes back whole). Then call again with the same url and `section` to read a section, or `find` to search the whole page for words, like Ctrl+F. The page is kept, so these calls are quick. The outline shows everything on the page: don't assume what a section says before reading it. Links appear as [text](url) with their real targets.",
 			Parameters: toolParam{
 				Type: "object",
 				Properties: map[string]any{
 					"url": map[string]any{
 						"type":        "string",
-						"description": "The URL to fetch.",
+						"description": "The URL of the page.",
+					},
+					"section": map[string]any{
+						"type":        "string",
+						"description": "A section number from the outline (e.g. \"3\" or \"2.1\") to read that section with its subsections.",
+					},
+					"find": map[string]any{
+						"type":        "string",
+						"description": "Words or a phrase to search the whole page for. Returns the matching passages and the section each is in.",
+					},
+					"part": map[string]any{
+						"type":        "integer",
+						"description": "For a section, or the source, that comes in parts: which part to read (default 1).",
 					},
 					"source": map[string]any{
 						"type":        "boolean",
-						"description": "If true, return the raw HTML source instead of a markdown summary.",
+						"description": "If true, return the page's raw HTML source, in parts, instead of its text.",
 					},
 				},
 				Required: []string{"url"},

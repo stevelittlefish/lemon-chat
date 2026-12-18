@@ -169,6 +169,11 @@ internal/
     titles.go          # Titler: conversation/completion titles via the Provider, with retry backoff
     cleanup.go         # background stale-conversation, session and unsent-upload cleanup
     prices.go          # background daily OpenRouter model-price fetch worker
+  webpage/
+    parse.go           # HTML → sections (x/net/html): drops page chrome, keeps real link targets
+    render.go          # element → text rendering: lists, tables, code blocks, [text](url) links
+    read.go            # outline, section reads (in parts), find, raw source parts
+    cache.go           # fetched pages per conversation, in memory (1h after last use, 64 MB)
 static/
   index.html           # main chat app shell
   complete.html        # completions app shell
@@ -243,6 +248,8 @@ CLAUDE.md
 ```
 
 Every model call must go through `llm.Provider` (in `server`, use `s.providerFor(srv)`), so `api = "responses"` and `auth = "oauth"` servers work everywhere. Don't build raw `/chat/completions` requests.
+
+`fetch_url` never puts a page through a model. The first call returns the page's outline (title, numbered sections with sizes, opening text; a page under 8,000 characters comes back whole), and the model then reads a `section` (big ones come in `part`s, or list their subsections) or searches the page with `find`. Pages are parsed by `internal/webpage` and kept per conversation in memory, so follow-up reads don't download again; one that has expired is fetched again. Links keep their real targets (same-site ones written from the root, with the site named in the header; a root-relative `url` resolves against the conversation's last page). Keep it that way: an earlier version had the chat model rewrite the first 50,000 characters, which was slow, silently dropped the rest and made up link targets.
 
 URLs chosen by the model (`fetch_url`, research page fetches) must be fetched with the `netguard` client (`s.fetchClient` / `ToolContext.FetchClient`), which refuses loopback and LAN addresses unless `allow_private_fetch = true` is set in `[server]`. Configured endpoints (model servers, SearXNG, ComfyUI) use ordinary clients.
 

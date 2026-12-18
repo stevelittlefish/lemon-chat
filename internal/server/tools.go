@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/stevelittlefish/lemon-chat/internal/config"
-	"github.com/stevelittlefish/lemon-chat/internal/llm"
 	"github.com/stevelittlefish/lemon-chat/internal/store"
 )
 
@@ -24,14 +23,11 @@ import (
 // even if the client disconnects mid-stream, so that the response is persisted
 // and visible when the user returns to the conversation.
 type ToolContext struct {
-	ModelName       string // provider model ID, for tool-side model calls
-	ModelVision     bool   // the chat model accepts image input
-	ModelServer     *config.ModelServer
-	Provider        llm.Provider // the chat model's provider, for tools that call the model
-	FetchClient     *http.Client // for model-chosen URLs (fetch_url); nil uses http.DefaultClient
-	ResponseTimeout time.Duration
-	SearXNGURL      string
-	Timezone        string
+	ModelVision bool // the chat model accepts image input
+	ModelServer *config.ModelServer
+	FetchClient *http.Client // for model-chosen URLs (fetch_url); nil uses http.DefaultClient
+	SearXNGURL  string
+	Timezone    string
 	// for tools that create attachments
 	ToolCallID     string
 	UserID         int64
