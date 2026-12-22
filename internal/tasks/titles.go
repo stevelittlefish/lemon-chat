@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -331,6 +332,12 @@ func (t *Titler) generateTitle(m titleModel, convID int64) (string, error) {
 	return requestTitle(m, systemPrompt, transcript)
 }
 
+// Inline reasoning blocks some servers leave in the content.
+var (
+	reThinkBlock = regexp.MustCompile(`(?is)<(think|thinking|reasoning|thought)>.*?</(think|thinking|reasoning|thought)>`)
+	reThinkOpen  = regexp.MustCompile(`(?is)<(think|thinking|reasoning|thought)>.*$`)
+)
+
 // requestTitle asks the model for a short title given a system prompt and the
 // text to title, then normalises the response (trims surrounding whitespace
 // and quotes). Returns an error if the model returns an empty title.
@@ -342,12 +349,21 @@ func requestTitle(m titleModel, systemPrompt, content string) (string, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
 	defer cancel()
-	comp, err := m.provider.Stream(ctx, llm.Request{Model: m.name, Messages: msgs, MaxTokens: 20}, llm.Handler{})
+	// No max_tokens: reasoning models spend their budget thinking before
+	// they write the title, so a small cap leaves the answer empty. The
+	// timeout bounds the call instead.
+	comp, err := m.provider.Stream(ctx, llm.Request{Model: m.name, Messages: msgs}, llm.Handler{})
 	if err != nil {
 		return "", err
 	}
 
-	title := strings.TrimSpace(comp.Content)
+	title := reThinkBlock.ReplaceAllString(comp.Content, "")
+	title = reThinkOpen.ReplaceAllString(title, "")
+	title = strings.TrimSpace(title)
+	if i := strings.IndexByte(title, '\n'); i >= 0 {
+		title = title[:i]
+	}
+	title = strings.TrimSpace(title)
 	title = strings.Trim(title, `"'`)
 	title = strings.TrimSpace(title)
 	if title == "" {

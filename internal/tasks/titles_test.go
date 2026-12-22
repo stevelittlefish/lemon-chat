@@ -36,8 +36,19 @@ func TestRequestTitleTrimsWhitespaceAndQuotes(t *testing.T) {
 	if got != "My Great Title" {
 		t.Errorf("requestTitle = %q, want %q", got, "My Great Title")
 	}
-	if p.got.Model != "model" || p.got.MaxTokens != 20 {
+	if p.got.Model != "model" || p.got.MaxTokens != 0 {
 		t.Errorf("request = %+v", p.got)
+	}
+}
+
+func TestRequestTitleStripsThinking(t *testing.T) {
+	p := &stubProvider{content: "<think>The user wants a title.</think>\n\nPlanning a Trip\nextra line"}
+	got, err := requestTitle(stubModel(p), "sys", "content")
+	if err != nil {
+		t.Fatalf("requestTitle returned error: %v", err)
+	}
+	if got != "Planning a Trip" {
+		t.Errorf("requestTitle = %q, want %q", got, "Planning a Trip")
 	}
 }
 
