@@ -6,7 +6,7 @@
 [server]
 port                     = 8069
 debug                    = false
-default_model            = "gemma4-31b"
+default_model            = "house"
 dial_timeout_seconds     = 10
 response_timeout_seconds = 600
 max_tool_loops           = 20
@@ -56,6 +56,12 @@ description = "Anime and manga style. Describe the characters (hair, eyes, cloth
 [comfyui.profile.text]
 workflow    = "moss_image_int8"
 description = "Images where readable words matter: posters, signs, menus, labels, covers. Put every piece of text in double quotes exactly as it should appear, and say where it goes and how it looks."
+
+# LLM proxy on seaslug: single endpoint routing aliases (house, coding,
+# coding-big) to whichever local backend is currently serving them.
+[[model_server]]
+name     = "lemon-proxy"
+api_base = "http://ai.lemon.com:11435/v1"
 
 [[model_server]]
 name     = "lemon"
@@ -174,7 +180,30 @@ model_server = "openrouter"
 vision       = true
 modes        = ["chat"]
 
-# --- Local
+# --- Local (LLM proxy aliases)
+
+[[model]]
+name         = "house"
+display_name = "House"
+model_server = "lemon-proxy"
+vision       = true
+modes        = ["chat"]
+
+[[model]]
+name         = "coding"
+display_name = "Coding"
+model_server = "lemon-proxy"
+vision       = true
+modes        = ["chat"]
+
+[[model]]
+name         = "coding-big"
+display_name = "Coding Big"
+model_server = "lemon-proxy"
+vision       = true
+modes        = ["chat"]
+
+# --- Local (direct; kept for existing DB references and completions)
 
 [[model]]
 name         = "gemma4-31b"
