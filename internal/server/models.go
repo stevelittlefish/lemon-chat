@@ -14,6 +14,11 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		CompletionUSD *float64 `json:"completion_usd,omitempty"` // USD per completion token
 		OAuth         bool     `json:"oauth,omitempty"`          // authenticated via shared OAuth login
 		Vision        bool     `json:"vision,omitempty"`         // accepts image input
+		// Reasoning lists the model's reasoning levels, lowest first, and
+		// ReasoningDefault the one used when nothing is chosen. Both are
+		// omitted for models without a reasoning control.
+		Reasoning        []string `json:"reasoning,omitempty"`
+		ReasoningDefault string   `json:"reasoning_default,omitempty"`
 	}
 	user := currentUser(r)
 	mode := r.URL.Query().Get("mode")
@@ -39,6 +44,10 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 			DisplayName: m.DisplayName,
 			Default:     m.Name == defaultName,
 			Vision:      m.Vision,
+			Reasoning:   m.Reasoning,
+		}
+		if len(m.Reasoning) > 0 {
+			resp.ReasoningDefault = m.DefaultReasoning()
 		}
 		if p, ok := prices[m.ProviderID()]; ok {
 			prompt, completion := p.PromptUSD, p.CompletionUSD

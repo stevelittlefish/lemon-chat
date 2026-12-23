@@ -172,6 +172,62 @@ type Model struct {
 	// items on Responses servers. Omitted means on; set false to keep
 	// reasoning display-only. Resolve it with ModelPreservesReasoning.
 	PreserveReasoning *bool `toml:"preserve_reasoning"`
+	// Reasoning lists the reasoning effort levels the model takes, lowest
+	// first, sent exactly as written (reasoning_effort on chat-completions,
+	// reasoning.effort on Responses). "none" means thinking off. Omitted
+	// means no reasoning control and nothing sent. A server accepting a value
+	// doesn't mean it is a distinct level: Gufo maps none/minimal to low, for
+	// example, so list only the levels the model really has.
+	Reasoning []string `toml:"reasoning"`
+}
+
+// ReasoningOff is the reasoning level that turns thinking off.
+const ReasoningOff = "none"
+
+// reasoningLevels are the values a model's reasoning list may contain, in
+// increasing order of effort.
+var reasoningLevels = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+// DefaultReasoning returns the level used when neither the conversation nor
+// the character picked one: the lowest listed level that isn't "none". A
+// model without levels, or whose only level is "none", gets "none" or "".
+func (m *Model) DefaultReasoning() string {
+	for _, l := range m.Reasoning {
+		if l != ReasoningOff {
+			return l
+		}
+	}
+	if len(m.Reasoning) > 0 {
+		return m.Reasoning[0]
+	}
+	return ""
+}
+
+// HasReasoning reports whether level is one of the model's listed levels.
+func (m *Model) HasReasoning(level string) bool {
+	for _, l := range m.Reasoning {
+		if l == level {
+			return true
+		}
+	}
+	return false
+}
+
+// ResolveReasoning picks the reasoning effort to send to the named model:
+// the first of the given choices (most specific first, e.g. conversation then
+// character) that the model lists, otherwise its default. Unknown models and
+// models without levels get "", meaning nothing is sent.
+func (c *Config) ResolveReasoning(modelName string, choices ...string) string {
+	m := c.ModelByName(modelName)
+	if m == nil {
+		return ""
+	}
+	for _, ch := range choices {
+		if ch != "" && m.HasReasoning(ch) {
+			return ch
+		}
+	}
+	return m.DefaultReasoning()
 }
 
 // ProviderID returns the model ID sent to the provider: ID, or Name if unset.
@@ -335,6 +391,9 @@ func (c *Config) Validate() error {
 		if _, ok := serverNames[m.ModelServer]; !ok {
 			return fmt.Errorf("config: model %q references unknown model_server %q", m.Name, m.ModelServer)
 		}
+		if err := validateReasoning(m); err != nil {
+			return err
+		}
 	}
 	for name, p := range c.ComfyUI.Profiles {
 		if p.Workflow == "" {
@@ -348,6 +407,28 @@ func (c *Config) Validate() error {
 		if _, ok := c.ComfyUI.Profiles[c.ComfyUI.DefaultProfile]; !ok {
 			return fmt.Errorf("config: [comfyui] default_profile %q is not a configured profile", c.ComfyUI.DefaultProfile)
 		}
+	}
+	return nil
+}
+
+// validateReasoning checks a model's reasoning list: known levels, each once,
+// lowest first.
+func validateReasoning(m Model) error {
+	last := -1
+	for _, l := range m.Reasoning {
+		idx := -1
+		for i, v := range reasoningLevels {
+			if v == l {
+				idx = i
+			}
+		}
+		if idx < 0 {
+			return fmt.Errorf("config: model %q has unknown reasoning level %q (want one of %s)", m.Name, l, strings.Join(reasoningLevels, ", "))
+		}
+		if idx <= last {
+			return fmt.Errorf("config: model %q reasoning levels must be listed once each, lowest first (%s)", m.Name, strings.Join(reasoningLevels, ", "))
+		}
+		last = idx
 	}
 	return nil
 }

@@ -1,7 +1,7 @@
 import { render as renderMarkdown } from './markdown.js';
 import { icon } from './icons.js';
 import { messages as msgApi, conversations as convApi } from './api.js';
-import { copyToClipboard, escapeHtml, formatModelRate } from './utils.js';
+import { copyToClipboard, escapeHtml, formatModelRate, reasoningLabel } from './utils.js';
 import { createModal } from './modal.js';
 
 // ── Artifact panel ───────────────────────────────────────────
@@ -1198,8 +1198,8 @@ function getCtxModal() {
 
   // Reasoning the model is sent back (reasoning_content) always shows; the
   // toggle adds the rest, which is not model input but handy in an export.
-  const reasoningLabel = document.createElement('label');
-  reasoningLabel.className = 'ctx-reasoning-toggle';
+  const reasoningToggle = document.createElement('label');
+  reasoningToggle.className = 'ctx-reasoning-toggle';
   const reasoningBox = document.createElement('input');
   reasoningBox.type = 'checkbox';
   reasoningBox.checked = localStorage.getItem('ctxIncludeReasoning') === '1';
@@ -1207,8 +1207,8 @@ function getCtxModal() {
     localStorage.setItem('ctxIncludeReasoning', reasoningBox.checked ? '1' : '0');
     renderCtxMessages();
   });
-  reasoningLabel.appendChild(reasoningBox);
-  reasoningLabel.appendChild(document.createTextNode('Include reasoning'));
+  reasoningToggle.appendChild(reasoningBox);
+  reasoningToggle.appendChild(document.createTextNode('Include reasoning'));
 
   const actions = document.createElement('div');
   actions.className = 'md-modal-actions';
@@ -1245,7 +1245,7 @@ function getCtxModal() {
   closeBtn.innerHTML = icon('x', 14);
   closeBtn.addEventListener('click', close);
 
-  actions.appendChild(reasoningLabel);
+  actions.appendChild(reasoningToggle);
   actions.appendChild(copyBtn);
   actions.appendChild(downloadBtn);
   actions.appendChild(closeBtn);
@@ -1258,7 +1258,7 @@ function getCtxModal() {
   dialog.appendChild(head);
   dialog.appendChild(body);
 
-  _ctxModal = { overlay, open, close, body, reasoningBox, _messages: null, _reasoning: [] };
+  _ctxModal = { overlay, open, close, body, eyebrow, reasoningBox, _messages: null, _reasoning: [] };
   return _ctxModal;
 }
 
@@ -1327,7 +1327,9 @@ async function openCtxModal(convId, msgId) {
   modal.body.innerHTML = '<p class="ctx-modal-loading">Loading…</p>';
   modal.open();
   try {
-    const { messages, reasoning } = await msgApi.context(convId, msgId);
+    const { messages, reasoning, reasoning_effort: effort } = await msgApi.context(convId, msgId);
+    // The level sent with the request isn't part of the messages; name it.
+    modal.eyebrow.textContent = effort ? `LLM context · reasoning ${reasoningLabel(effort).toLowerCase()}` : 'LLM context';
     modal._messages = messages;
     modal._reasoning = reasoning || [];
     renderCtxMessages();

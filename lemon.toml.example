@@ -87,6 +87,12 @@ model_server = "local"
 # vision = true                  # set for models that accept image input; enables the composer's image-attach control for this model
 # restricted = false             # overrides the server's restricted flag, e.g. to open one cheap model on a paid server
 # preserve_reasoning = false     # on by default: the model gets its own earlier reasoning back (reasoning_content, or encrypted reasoning items on api = "responses" servers); set false to keep it display-only
+# reasoning = ["none", "low", "high"]
+#                                # reasoning effort levels, lowest first, from none minimal low medium high xhigh max ("none" = thinking off).
+#                                # Sent as reasoning_effort (or reasoning.effort on api = "responses") exactly as written. Shows a reasoning
+#                                # control in the chat composer and the character editor; the default is the lowest level that isn't "none".
+#                                # Omit for no control (nothing is sent). List only levels the model really has: servers often accept a value
+#                                # and map it onto another (llama.cpp-style servers show the real prompt via POST /apply-template).
 
 [[model]]
 name         = "mistralai/Mistral-7B-Instruct-v0.3"

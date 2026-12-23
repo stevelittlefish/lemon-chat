@@ -41,8 +41,10 @@ type responsesRequest struct {
 // streamed as response.reasoning_summary_text.delta events. The summary is for
 // display only; what goes back to the model is the encrypted reasoning
 // (include: reasoning.encrypted_content) inside the stored response items.
-// reasoning.context is left to the model's default.
+// reasoning.context is left to the model's default; Effort is omitted unless
+// the caller chose one (extra["reasoning_effort"]).
 type reasoningParam struct {
+	Effort  string `json:"effort,omitempty"`
 	Summary string `json:"summary"`
 }
 
@@ -79,6 +81,9 @@ func BuildResponsesBody(model string, messages any, tools any, extra map[string]
 	}
 	if k, ok := extra["prompt_cache_key"].(string); ok {
 		req.PromptCacheKey = k
+	}
+	if e, ok := extra["reasoning_effort"].(string); ok {
+		req.Reasoning.Effort = e
 	}
 
 	toolMaps, _ := toMaps(tools)

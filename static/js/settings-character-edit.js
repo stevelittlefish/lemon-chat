@@ -2,7 +2,7 @@ import { characters as charactersApi, models as modelsApi, tools as toolsApi } f
 import { requireAuth } from './settings-auth.js';
 import { preload as preloadIcons, icon } from './icons.js';
 import { renderAvatarSection, attachAvatarSection } from './settings-avatar.js';
-import { escapeHtml } from './utils.js';
+import { escapeHtml, reasoningLabel } from './utils.js';
 
 let user = null;
 let svgArrowLeft, svgUser, svgUsers, svgCpu, svgTrash, svgPlus, svgCopy;
@@ -318,6 +318,24 @@ function modelOptions(modelsData, selected) {
   return options;
 }
 
+// renderReasoning fills the reasoning select for a model: its default
+// (labelled with the level it means) and its levels. A model without levels,
+// or one this user can't see, hides the row.
+function renderReasoning(modelsData, modelName, selected) {
+  const row    = document.getElementById('char-reasoning-row');
+  const select = document.getElementById('char-reasoning');
+  if (!row || !select) return;
+  const m = modelsData.find(x => x.name === modelName);
+  const levels = m?.reasoning ?? [];
+  row.hidden = levels.length === 0;
+  if (!levels.length) { select.innerHTML = ''; return; }
+  const value = levels.includes(selected) ? selected : '';
+  select.innerHTML =
+    `<option value="">Model default (${escapeHtml(reasoningLabel(m.reasoning_default).toLowerCase())})</option>` +
+    levels.map(l => `<option value="${escapeHtml(l)}">${escapeHtml(reasoningLabel(l))}</option>`).join('');
+  select.value = value;
+}
+
 function renderForm(character, modelsData) {
   const isOwnerOrAdmin = !character || character.created_by === user.id || user.is_admin;
   const name         = character ? escapeHtml(character.name)         : '';
@@ -348,6 +366,11 @@ function renderForm(character, modelsData) {
         <div class="character-form-row">
           <label class="character-form-lbl" for="char-model">Model</label>
           <select id="char-model" class="input">${modelOptions(modelsData, model)}</select>
+        </div>
+        <div class="character-form-row" id="char-reasoning-row" hidden>
+          <label class="character-form-lbl" for="char-reasoning">Reasoning</label>
+          <select id="char-reasoning" class="input"></select>
+          <div class="character-form-hint">How hard the model thinks before answering. New conversations start at this level; each conversation can change it from the composer.</div>
         </div>
         <div class="character-form-row">
           <label class="character-form-lbl" for="char-system-prompt">System prompt</label>
@@ -445,6 +468,11 @@ function renderForm(character, modelsData) {
   wireAutoExpand('char-system-prompt');
   wireAutoExpand('char-first-message');
   wireAutoExpand('char-title-prompt');
+
+  renderReasoning(modelsData, model, character?.reasoning_effort ?? '');
+  document.getElementById('char-model').addEventListener('change', (e) => {
+    renderReasoning(modelsData, e.target.value, document.getElementById('char-reasoning')?.value ?? '');
+  });
 
   document.getElementById('char-name').focus();
   document.getElementById('char-save-btn').addEventListener('click', () => {
@@ -582,6 +610,11 @@ function readForm(isOwnerOrAdmin) {
     auto_title:      document.getElementById('char-auto-title')?.classList.contains('on') ?? false,
     tools,
     load_memories:   document.getElementById('char-load-memories')?.checked ?? false,
+    // Omitted when the row is hidden, so a level set for a model this user
+    // can't see is kept (the server drops it if the model changes).
+    reasoning_effort: document.getElementById('char-reasoning-row')?.hidden
+      ? undefined
+      : (document.getElementById('char-reasoning')?.value ?? ''),
     hidden_messages: hiddenMessages.map(m => ({ role: m.role, content: m.content })),
   };
 }
@@ -652,6 +685,7 @@ async function cloneChar(character) {
       auto_title:      character.auto_title,
       tools:           character.tools ?? [],
       load_memories:   !!character.load_memories,
+      reasoning_effort: character.reasoning_effort ?? '',
       hidden_messages: hiddenMessages.map(m => ({ role: m.role, content: m.content })),
     };
     const created = await charactersApi.create(data);

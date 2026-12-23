@@ -568,7 +568,7 @@ func (loop *messageToolLoop) persistToolCall(content, reasoning string, toolCall
 	toolCallsJSON, _ := json.Marshal(records)
 	toolCallsStr := string(toolCallsJSON)
 	items := encodeResponseItems(loop.replay.providerID, responseItems)
-	meta := store.AssistantMeta{Reasoning: reasoning, Model: loop.replay.model, ResponseItems: items}
+	meta := store.AssistantMeta{Reasoning: reasoning, Model: loop.replay.model, ResponseItems: items, ReasoningEffort: loop.request.ReasoningEffort}
 	if _, err := loop.server.store.CreateAssistantMessage(loop.conversationID, content, loop.characterID, &loop.assistantName, nil, &toolCallsStr, meta); err != nil {
 		log.Printf("messages: failed to persist tool-call message for conv %d: %v", loop.conversationID, err)
 	}
@@ -707,6 +707,9 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		Model         *string `json:"model"`
 		CharacterID   *int64  `json:"character_id"`
 		AttachmentIDs []int64 `json:"attachment_ids"`
+		// ReasoningEffort, when present, becomes the conversation's choice
+		// ("" to follow the character's or model's default); absent keeps it.
+		ReasoningEffort *string `json:"reasoning_effort"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request")
@@ -775,6 +778,23 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 	if s.denyRestrictedModel(w, user, modelName) {
 		return
 	}
+
+	// The conversation's reasoning choice (this request's, else the stored
+	// one), then the character's default, then the model's. A choice the
+	// model doesn't list is skipped, so switching models never sends an
+	// invalid level; the choice itself is kept for models that do.
+	convReasoning := conv.ReasoningEffort
+	if req.ReasoningEffort != nil {
+		if !s.refuseUnlistedReasoning(w, modelName, *req.ReasoningEffort) {
+			return
+		}
+		convReasoning = *req.ReasoningEffort
+	}
+	charReasoning := ""
+	if usedCharacter != nil {
+		charReasoning = usedCharacter.ReasoningEffort
+	}
+	reasoningEffort := s.cfg.ResolveReasoning(modelName, convReasoning, charReasoning)
 
 	// Validate any image attachments and gate them on model vision support.
 	// Attachments were uploaded (unlinked) via POST .../attachments; they are
@@ -958,7 +978,7 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		writer:          w,
 		flusher:         flusher,
 		provider:        provider,
-		request:         llm.Request{Model: s.cfg.ProviderModelID(modelName), Tools: toolsArg, CacheKey: fmt.Sprintf("lemon-conv-%d", convID)},
+		request:         llm.Request{Model: s.cfg.ProviderModelID(modelName), Tools: toolsArg, CacheKey: fmt.Sprintf("lemon-conv-%d", convID), ReasoningEffort: reasoningEffort},
 		messages:        chatMsgs,
 		wireLog:         tokenLog,
 		onStart:         commit,
@@ -1009,10 +1029,15 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		if parseErr != nil {
 			log.Printf("messages: conv %d: failed to parse updated_at %q: %v", convID, conv.UpdatedAt, parseErr)
 		}
-		meta := store.AssistantMeta{Reasoning: finalReasoning, Model: modelName, ResponseItems: encodeResponseItems(replay.providerID, toolLoop.finalResponseItems)}
+		meta := store.AssistantMeta{Reasoning: finalReasoning, Model: modelName, ResponseItems: encodeResponseItems(replay.providerID, toolLoop.finalResponseItems), ReasoningEffort: reasoningEffort}
 		msg, err := s.store.CreateAssistantMessage(convID, finalContent, usedCharacterID, &assistantName, finalStats, nil, meta)
 		if err2 := s.store.UpdateConversationAfterMessage(convID, usedModel, usedCharacterID); err2 != nil {
 			log.Printf("messages: failed to update conversation %d after message: %v", convID, err2)
+		}
+		if convReasoning != conv.ReasoningEffort {
+			if err2 := s.store.SetConversationReasoningEffort(convID, convReasoning); err2 != nil {
+				log.Printf("messages: failed to set reasoning effort on conversation %d: %v", convID, err2)
+			}
 		}
 		if time.Since(prevUpdatedAt) > 2*time.Minute {
 			s.hub.BroadcastConversationListChanged(conv.UserID)
@@ -1106,7 +1131,7 @@ func (s *Server) handleGetMessageContext(w http.ResponseWriter, r *http.Request)
 		reasoning[i] = m.Reasoning
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"messages": chatMsgs, "reasoning": reasoning})
+	writeJSON(w, http.StatusOK, map[string]any{"messages": chatMsgs, "reasoning": reasoning, "reasoning_effort": history[len(history)-1].ReasoningEffort})
 }
 
 // modelFailureText is the user-facing reason a model request failed before any

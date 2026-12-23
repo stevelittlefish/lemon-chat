@@ -63,9 +63,10 @@ description = "Images where readable words matter: posters, signs, menus, labels
 name     = "lemon-proxy"
 api_base = "http://ai.lemon.com:11435/v1"
 
-[[model_server]]
-name     = "lemon"
-api_base = "http://ai.lemon.com:8008/v1"
+# Not responding; its only model (gemma4-31b) was removed.
+# [[model_server]]
+# name     = "lemon"
+# api_base = "http://ai.lemon.com:8008/v1"
 
 [[model_server]]
 name     = "ollama"
@@ -97,6 +98,10 @@ auth     = "oauth"
 # (and display_name if it carries a version) and leave name alone.
 
 # --- Codex (ChatGPT subscription: usage limits, no per-token cost)
+#
+# Reasoning levels are what the Responses API accepts per model (its 400
+# error lists them). The /models catalog is not reliable: it omits "none"
+# and lists an "ultra" the API rejects. Sol has no "none" (off).
 
 [[model]]
 name         = "gpt-sol"
@@ -105,6 +110,7 @@ display_name = "GPT Sol"
 model_server = "codex"
 vision       = true
 modes        = ["chat"]
+reasoning    = ["low", "medium", "high", "xhigh", "max"]
 
 [[model]]
 name         = "gpt-terra"
@@ -113,6 +119,7 @@ display_name = "GPT Terra"
 model_server = "codex"
 vision       = true
 modes        = ["chat"]
+reasoning    = ["none", "low", "medium", "high", "xhigh", "max"]
 
 [[model]]
 name         = "gpt-luna"
@@ -121,6 +128,7 @@ display_name = "GPT Luna"
 model_server = "codex"
 vision       = true
 modes        = []             # hidden from pickers; still selectable for research
+reasoning    = ["none", "low", "medium", "high", "xhigh", "max"]
 
 # --- OpenRouter (paid per token; restricted above)
 
@@ -141,46 +149,21 @@ vision       = true
 modes        = ["chat"]
 
 [[model]]
-name         = "gemini-flash"
-id           = "google/gemini-3.8-flash"
-display_name = "Gemini Flash"
-model_server = "openrouter"
-vision       = true
-modes        = ["chat"]
-
-[[model]]
-name         = "grok"
-id           = "x-ai/grok-4.7"
-display_name = "Grok"
-model_server = "openrouter"
-vision       = true
-modes        = ["chat"]
-
-[[model]]
-name         = "kimi"
-id           = "moonshotai/kimi-k3.1-pro"
-display_name = "Kimi"
-model_server = "openrouter"
-vision       = true
-modes        = ["chat"]
-
-[[model]]
 name         = "deepseek-flash"
-id           = "deepseek/deepseek-v4.1-flash"
+id           = "deepseek/deepseek-v4.1-flash-1214"
 display_name = "DeepSeek Flash"
 model_server = "openrouter"
 vision       = true
 modes        = ["chat"]
 
-[[model]]
-name         = "qwen-max"
-id           = "qwen/qwen3.8-max-prime"
-display_name = "Qwen Max"
-model_server = "openrouter"
-vision       = true
-modes        = ["chat"]
-
 # --- Local (LLM proxy aliases)
+
+# Reasoning levels are the ones the model really has, not every value the
+# server accepts. nemochonk-nano (Gufo on ai3) has only low/high/max: Gufo maps
+# none/minimal to low, medium to high and xhigh to max, and it can't be turned
+# off (check with POST http://ai3.lemon.com:8080/apply-template). With nothing
+# sent it runs at high. qwen4 (vLLM) takes none (off)/low/high/xhigh; its chat
+# template rejects minimal, medium and max.
 
 [[model]]
 name         = "house"
@@ -188,6 +171,7 @@ display_name = "House"
 model_server = "lemon-proxy"
 vision       = true
 modes        = ["chat"]
+reasoning    = ["low", "high", "max"]
 
 [[model]]
 name         = "coding"
@@ -195,6 +179,7 @@ display_name = "Coding"
 model_server = "lemon-proxy"
 vision       = true
 modes        = ["chat"]
+reasoning    = ["none", "low", "high", "xhigh"]
 
 [[model]]
 name         = "coding-big"
@@ -202,15 +187,9 @@ display_name = "Coding Big"
 model_server = "lemon-proxy"
 vision       = true
 modes        = ["chat"]
+reasoning    = ["low", "high", "max"]
 
 # --- Local (direct; kept for existing DB references and completions)
-
-[[model]]
-name         = "gemma4-31b"
-display_name = "Gemma 4"
-model_server = "lemon"
-vision       = true
-modes        = ["chat"]
 
 [[model]]
 name         = "qwen-flash-next"

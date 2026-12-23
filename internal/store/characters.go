@@ -36,11 +36,14 @@ type Character struct {
 	Tools      []string `json:"tools"`
 	// LoadMemories, with the memory tool enabled, opens each conversation
 	// with a memory_list call and its result after the first user message.
-	LoadMemories   bool    `json:"load_memories"`
-	AvatarFilename *string `json:"-"`
-	HasAvatar      bool    `json:"has_avatar"`
-	CreatedAt      string  `json:"created_at"`
-	UpdatedAt      string  `json:"updated_at"`
+	LoadMemories bool `json:"load_memories"`
+	// ReasoningEffort is the character's default reasoning level; '' uses
+	// the model's default. Conversations may override it.
+	ReasoningEffort string  `json:"reasoning_effort"`
+	AvatarFilename  *string `json:"-"`
+	HasAvatar       bool    `json:"has_avatar"`
+	CreatedAt       string  `json:"created_at"`
+	UpdatedAt       string  `json:"updated_at"`
 }
 
 // ListCharacters returns all characters visible to the given user.
@@ -49,7 +52,7 @@ func (s *Store) ListCharacters(userID int64, isAdmin bool) ([]Character, error) 
 	rows, err := s.db.Query(
 		`SELECT c.id, c.name, c.model, c.system_prompt, c.first_message, c.title_prompt, c.created_by,
 		        COALESCE(u.display_name, u.username) as created_by_name,
-		        c.visibility, c.auto_title, c.is_default, c.is_recommended, c.is_disabled, c.tools, c.load_memories, c.avatar_filename, c.created_at, c.updated_at
+		        c.visibility, c.auto_title, c.is_default, c.is_recommended, c.is_disabled, c.tools, c.load_memories, c.reasoning_effort, c.avatar_filename, c.created_at, c.updated_at
 		 FROM character c
 		 LEFT JOIN user u ON u.id = c.created_by
 		 WHERE c.visibility != 'private' OR c.created_by = ? OR ?
@@ -65,7 +68,7 @@ func (s *Store) ListCharacters(userID int64, isAdmin bool) ([]Character, error) 
 		var c Character
 		var autoTitle, isDefault, isRecommended, isDisabled int
 		var toolsJSON sql.NullString
-		if err := rows.Scan(&c.ID, &c.Name, &c.Model, &c.SystemPrompt, &c.FirstMessage, &c.TitlePrompt, &c.CreatedBy, &c.CreatedByName, &c.Visibility, &autoTitle, &isDefault, &isRecommended, &isDisabled, &toolsJSON, &c.LoadMemories, &c.AvatarFilename, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.Model, &c.SystemPrompt, &c.FirstMessage, &c.TitlePrompt, &c.CreatedBy, &c.CreatedByName, &c.Visibility, &autoTitle, &isDefault, &isRecommended, &isDisabled, &toolsJSON, &c.LoadMemories, &c.ReasoningEffort, &c.AvatarFilename, &c.CreatedAt, &c.UpdatedAt); err != nil {
 			return nil, err
 		}
 		c.AutoTitle = autoTitle != 0
@@ -89,9 +92,9 @@ func (s *Store) GetCharacter(id int64) (*Character, error) {
 	var autoTitle, isDefault, isRecommended, isDisabled int
 	var toolsJSON sql.NullString
 	err := s.db.QueryRow(
-		`SELECT id, name, model, system_prompt, first_message, title_prompt, created_by, visibility, auto_title, is_default, is_recommended, is_disabled, tools, load_memories, avatar_filename, created_at, updated_at
+		`SELECT id, name, model, system_prompt, first_message, title_prompt, created_by, visibility, auto_title, is_default, is_recommended, is_disabled, tools, load_memories, reasoning_effort, avatar_filename, created_at, updated_at
 		 FROM character WHERE id = ?`, id,
-	).Scan(&c.ID, &c.Name, &c.Model, &c.SystemPrompt, &c.FirstMessage, &c.TitlePrompt, &c.CreatedBy, &c.Visibility, &autoTitle, &isDefault, &isRecommended, &isDisabled, &toolsJSON, &c.LoadMemories, &c.AvatarFilename, &c.CreatedAt, &c.UpdatedAt)
+	).Scan(&c.ID, &c.Name, &c.Model, &c.SystemPrompt, &c.FirstMessage, &c.TitlePrompt, &c.CreatedBy, &c.Visibility, &autoTitle, &isDefault, &isRecommended, &isDisabled, &toolsJSON, &c.LoadMemories, &c.ReasoningEffort, &c.AvatarFilename, &c.CreatedAt, &c.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -158,6 +161,13 @@ func (s *Store) UpdateCharacter(id int64, name, model string, systemPrompt, firs
 // with the user's memories.
 func (s *Store) SetCharacterLoadMemories(id int64, load bool) error {
 	_, err := s.db.Exec(`UPDATE character SET load_memories = ? WHERE id = ?`, boolToInt(load), id)
+	return err
+}
+
+// SetCharacterReasoningEffort sets the character's default reasoning level
+// (” for the model's default).
+func (s *Store) SetCharacterReasoningEffort(id int64, effort string) error {
+	_, err := s.db.Exec(`UPDATE character SET reasoning_effort = ? WHERE id = ?`, effort, id)
 	return err
 }
 

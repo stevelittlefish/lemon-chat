@@ -65,6 +65,14 @@ modes        = ["chat"]     # only appears in chat, not completions
 
 Valid values are `"chat"` and `"complete"`. Omit `modes` entirely to allow the model in both. Set `modes = []` (an explicitly empty list) to hide the model from both the chat and completions pickers — it remains selectable for research, which lists all configured models regardless of mode. This omitted-vs-empty distinction is why `Model.Modes` is a `*[]string` rather than a plain slice. The frontend fetches `GET /api/models?mode=chat` or `?mode=complete` and only shows the filtered list. When adding a new interface or model picker, pass the correct `mode` parameter.
 
+## Reasoning effort
+
+A `[[model]]`'s optional `reasoning` list (lowest first, from `none minimal low medium high xhigh max`; `none` means thinking off) gives it a reasoning control in chat. The chosen level is sent as `reasoning_effort` on chat-completions servers and `reasoning.effort` on Responses servers, exactly as written (`llm.Request.ReasoningEffort`); a model without the list gets no control and nothing is sent. Only chat sends it: titles, research and completions leave the model's default.
+
+The level is resolved by `config.ResolveReasoning(model, conversation, character)`: the conversation's choice (`conversation.reasoning_effort`), then the character's default (`character.reasoning_effort`, set in the character editor), then the model's default, which is the lowest level that isn't `none`. A choice the model doesn't list is skipped, so switching models never sends an invalid level, and the choice is kept for models that do list it. The composer's select sends `reasoning_effort` with a message, and the send handler saves it on the conversation; each assistant row records the level it was generated with (`message.reasoning_effort`, shown in the LLM context viewer). `resolveReasoning` in `static/js/utils.js` mirrors the server's rule so the composer shows the level that will be sent.
+
+List only levels the model really has. Servers often accept a value and map it onto another: Gufo maps `none`/`minimal` to `low` for nemochonk, for example. llama.cpp-style servers show the real prompt via `POST /apply-template`; the Codex Responses API lists a model's levels in its 400 error for an invalid one (its `/models` catalog is not reliable).
+
 ## Restricted models
 
 `restricted = true` on a `[[model_server]]` (or on a single `[[model]]`, which overrides its server; `restricted = false` opens one model on a restricted server) limits those models to admins and users with `user.can_use_restricted`, toggled as "Restricted models" on the admin users page. It exists so household members can't run up paid API usage. Which models cost money is config; who may use them is per user in the database (usernames never go in the committed config).

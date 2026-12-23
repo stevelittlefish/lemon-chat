@@ -123,12 +123,14 @@ export const messages = {
   },
   // selection: { type: 'model', name } | { type: 'character', id } | null
   // Returns an abort() function that cancels the in-flight request.
-  send: (conversationId, content, selection, { onName, onDelta, onThinking, onDone, onAborted, onError, onWarning, onStats, onMessageId, onToolCall, onToolResult, onAttachment, onNewTurn }, attachmentIds = []) => {
+  // reasoningEffort: a level picked for the conversation, or null to keep its own.
+  send: (conversationId, content, selection, { onName, onDelta, onThinking, onDone, onAborted, onError, onWarning, onStats, onMessageId, onToolCall, onToolResult, onAttachment, onNewTurn }, attachmentIds = [], reasoningEffort = null) => {
     const url = `/api/conversations/${conversationId}/messages`;
     const body = { content };
     if (selection?.type === 'model') body.model = selection.name;
     if (selection?.type === 'character') body.character_id = selection.id;
     if (attachmentIds.length) body.attachment_ids = attachmentIds;
+    if (reasoningEffort !== null) body.reasoning_effort = reasoningEffort;
     const ctrl = new AbortController();
     fetch(url, {
       method: 'POST',

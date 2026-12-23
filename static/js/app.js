@@ -6,6 +6,7 @@ import * as composer from './composer.js';
 import * as header from './header.js';
 import * as ws from './ws.js';
 import { preload as preloadIcons } from './icons.js';
+import { resolveReasoning } from './utils.js';
 
 const loginScreen = document.getElementById('login-screen');
 const appEl = document.getElementById('app');
@@ -19,6 +20,9 @@ let activeHasMessages = false;
 let modelList = [];
 let characterList = [];
 let currentAbort = null;
+// reasoningChoice is the level picked in the composer and not yet sent with
+// a message (sending saves it on the conversation); null when none was picked.
+let reasoningChoice = null;
 
 async function start() {
   try {
@@ -78,6 +82,7 @@ function showPickerScreen() {
 
 async function handlePickerSelect(sel) {
   header.selectDirect(sel);
+  updateComposerControls();
 
   if (sel.type === 'model') {
     composerContainer.classList.remove('hidden');
@@ -146,8 +151,9 @@ async function initApp() {
       const convId = await ensureConversation();
       return msgApi.uploadAttachment(convId, file);
     },
+    onReasoning: (level) => { reasoningChoice = level; },
   });
-  updateCanAttach();
+  updateComposerControls();
 
   thread.setForkHandler(async (messageId) => {
     if (!activeConversationId) return;
@@ -178,6 +184,7 @@ function applyAvatarContext(characterId) {
 
 async function loadConversation(id, { pushHistory = true } = {}) {
   thread.closeArtifactPanel();
+  reasoningChoice = null;
   if (pushHistory) {
     const url = id ? `/?c=${id}` : '/';
     history.pushState({ conversationId: id ?? null }, '', url);
@@ -201,7 +208,7 @@ async function loadConversation(id, { pushHistory = true } = {}) {
     const conv = sidebar.getItem(id);
     header.setConversation(id, conv?.title ?? null);
     if (conv) header.setSelection(conv);
-    updateCanAttach();
+    updateComposerControls();
     applyAvatarContext(conv?.character_id ?? null);
     setBackground(conv?.background_attachment_id ?? null);
     thread.renderMessages(msgs);
@@ -214,19 +221,26 @@ async function loadConversation(id, { pushHistory = true } = {}) {
   }
 }
 
-// selectionSupportsVision reports whether the current selection's model accepts
-// image input, gating the composer's attach control.
-function selectionSupportsVision(sel) {
-  if (!sel) return false;
+// selectionModel returns the model entry behind a picker selection, or null.
+function selectionModel(sel) {
+  if (!sel) return null;
   let modelName = null;
   if (sel.type === 'model') modelName = sel.name;
   else if (sel.type === 'character') modelName = characterList.find(c => c.id === sel.id)?.model ?? null;
-  if (!modelName) return false;
-  return !!modelList.find(m => m.name === modelName)?.vision;
+  return modelList.find(m => m.name === modelName) ?? null;
 }
 
-function updateCanAttach() {
-  composer.setCanAttach(selectionSupportsVision(header.getSelection()));
+// updateComposerControls fits the composer to the current selection: the
+// attach control for vision models, and the reasoning control with the level
+// that will be sent (the conversation's choice, then the character's
+// default, then the model's, as the server resolves it).
+function updateComposerControls() {
+  const sel = header.getSelection();
+  const model = selectionModel(sel);
+  composer.setCanAttach(!!model?.vision);
+  const char = sel?.type === 'character' ? characterList.find(c => c.id === sel.id) : null;
+  const stored = activeConversationId ? (sidebar.getItem(activeConversationId)?.reasoning_effort ?? '') : '';
+  composer.setReasoning(model?.reasoning ?? [], resolveReasoning(model, reasoningChoice ?? stored, char?.reasoning_effort));
 }
 
 // ensureConversation returns the active conversation id, creating a new
@@ -253,6 +267,7 @@ async function ensureConversation() {
 
 async function sendMessage(content, attachments = []) {
   const sel = header.getSelection();
+  const reasoning = reasoningChoice;
   try {
     await ensureConversation();
   } catch (err) {
@@ -310,7 +325,9 @@ async function sendMessage(content, attachments = []) {
       sidebar.updateItem(convId, {
         model: sel?.type === 'model' ? sel.name : null,
         character_id: sel?.type === 'character' ? sel.id : null,
+        ...(reasoning !== null ? { reasoning_effort: reasoning } : {}),
       });
+      if (reasoningChoice === reasoning) reasoningChoice = null;
     },
     onAborted: () => {
       stream.truncate();
@@ -324,13 +341,13 @@ async function sendMessage(content, attachments = []) {
       composer.setStreaming(false);
       currentAbort = null;
     },
-  }, attachments.map(a => a.id));
+  }, attachments.map(a => a.id), reasoning);
 }
 
 // Called when the picker selection changes. If the conversation is empty and
 // the new selection is a character, save and show their first message.
 async function handleSelectionChange(sel) {
-  updateCanAttach();
+  updateComposerControls();
   if (!activeConversationId) return;
   applyAvatarContext(sel?.type === 'character' ? sel.id : null);
   if (activeHasMessages) return;

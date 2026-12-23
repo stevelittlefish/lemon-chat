@@ -104,9 +104,28 @@ func TestBuildResponsesBodyRequestsSummaryAndEncryptedReasoning(t *testing.T) {
 	if _, ok := reasoning["context"]; ok {
 		t.Errorf("reasoning.context = %v, want it left to the model default", reasoning["context"])
 	}
+	if _, ok := reasoning["effort"]; ok {
+		t.Errorf("reasoning.effort = %v, want it omitted when none was chosen", reasoning["effort"])
+	}
 	inc, _ := req["include"].([]any)
 	if len(inc) != 1 || inc[0] != "reasoning.encrypted_content" {
 		t.Errorf("include = %v, want [reasoning.encrypted_content]", req["include"])
+	}
+}
+
+func TestBuildResponsesBodySendsReasoningEffort(t *testing.T) {
+	raw, err := BuildResponsesBody("gpt-x", []map[string]any{{"role": "user", "content": "Hi"}}, nil, map[string]any{"reasoning_effort": "high"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var req struct {
+		Reasoning map[string]any `json:"reasoning"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		t.Fatal(err)
+	}
+	if req.Reasoning["effort"] != "high" || req.Reasoning["summary"] != "auto" {
+		t.Errorf("reasoning = %v, want effort high with summary auto", req.Reasoning)
 	}
 }
 

@@ -62,16 +62,17 @@ func (s *Server) handleGetCharacter(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateCharacter(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	var req struct {
-		Name           string                         `json:"name"`
-		Model          string                         `json:"model"`
-		SystemPrompt   *string                        `json:"system_prompt"`
-		FirstMessage   *string                        `json:"first_message"`
-		TitlePrompt    *string                        `json:"title_prompt"`
-		Visibility     string                         `json:"visibility"`
-		AutoTitle      bool                           `json:"auto_title"`
-		Tools          []string                       `json:"tools"`
-		LoadMemories   bool                           `json:"load_memories"`
-		HiddenMessages []store.CharacterHiddenMessage `json:"hidden_messages"`
+		Name            string                         `json:"name"`
+		Model           string                         `json:"model"`
+		SystemPrompt    *string                        `json:"system_prompt"`
+		FirstMessage    *string                        `json:"first_message"`
+		TitlePrompt     *string                        `json:"title_prompt"`
+		Visibility      string                         `json:"visibility"`
+		AutoTitle       bool                           `json:"auto_title"`
+		Tools           []string                       `json:"tools"`
+		LoadMemories    bool                           `json:"load_memories"`
+		ReasoningEffort string                         `json:"reasoning_effort"`
+		HiddenMessages  []store.CharacterHiddenMessage `json:"hidden_messages"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request")
@@ -82,6 +83,9 @@ func (s *Server) handleCreateCharacter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.denyRestrictedModel(w, user, req.Model) {
+		return
+	}
+	if !s.refuseUnlistedReasoning(w, req.Model, req.ReasoningEffort) {
 		return
 	}
 	if !validVisibility(req.Visibility) {
@@ -98,6 +102,13 @@ func (s *Server) handleCreateCharacter(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		char.LoadMemories = true
+	}
+	if req.ReasoningEffort != "" {
+		if err := s.store.SetCharacterReasoningEffort(char.ID, req.ReasoningEffort); err != nil {
+			internalError(w, err)
+			return
+		}
+		char.ReasoningEffort = req.ReasoningEffort
 	}
 	if len(req.HiddenMessages) > 0 {
 		if err := s.store.ReplaceCharacterHiddenMessages(char.ID, req.HiddenMessages); err != nil {
@@ -129,16 +140,17 @@ func (s *Server) handleUpdateCharacter(w http.ResponseWriter, r *http.Request) {
 
 	// Seed with existing values so partial updates work.
 	req := struct {
-		Name           string                          `json:"name"`
-		Model          string                          `json:"model"`
-		SystemPrompt   *string                         `json:"system_prompt"`
-		FirstMessage   *string                         `json:"first_message"`
-		TitlePrompt    *string                         `json:"title_prompt"`
-		Visibility     string                          `json:"visibility"`
-		AutoTitle      bool                            `json:"auto_title"`
-		Tools          []string                        `json:"tools"`
-		LoadMemories   bool                            `json:"load_memories"`
-		HiddenMessages *[]store.CharacterHiddenMessage `json:"hidden_messages"`
+		Name            string                          `json:"name"`
+		Model           string                          `json:"model"`
+		SystemPrompt    *string                         `json:"system_prompt"`
+		FirstMessage    *string                         `json:"first_message"`
+		TitlePrompt     *string                         `json:"title_prompt"`
+		Visibility      string                          `json:"visibility"`
+		AutoTitle       bool                            `json:"auto_title"`
+		Tools           []string                        `json:"tools"`
+		LoadMemories    bool                            `json:"load_memories"`
+		ReasoningEffort *string                         `json:"reasoning_effort"`
+		HiddenMessages  *[]store.CharacterHiddenMessage `json:"hidden_messages"`
 	}{
 		Name:         existing.Name,
 		Model:        existing.Model,
@@ -162,6 +174,17 @@ func (s *Server) handleUpdateCharacter(w http.ResponseWriter, r *http.Request) {
 	// can't chat with it); switching to one is not.
 	if req.Model != existing.Model && s.denyRestrictedModel(w, user, req.Model) {
 		return
+	}
+	// A level that was sent must be one the model lists. One left over from
+	// before a model change is dropped rather than refused.
+	reasoning := existing.ReasoningEffort
+	if req.ReasoningEffort != nil {
+		if !s.refuseUnlistedReasoning(w, req.Model, *req.ReasoningEffort) {
+			return
+		}
+		reasoning = *req.ReasoningEffort
+	} else if m := s.cfg.ModelByName(req.Model); reasoning != "" && (m == nil || !m.HasReasoning(reasoning)) {
+		reasoning = ""
 	}
 	// Only owner or admin may change visibility.
 	if !isOwnerOrAdmin {
@@ -188,6 +211,12 @@ func (s *Server) handleUpdateCharacter(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if reasoning != existing.ReasoningEffort {
+		if err := s.store.SetCharacterReasoningEffort(id, reasoning); err != nil {
+			internalError(w, err)
+			return
+		}
+	}
 	if req.HiddenMessages != nil {
 		if err := s.store.ReplaceCharacterHiddenMessages(id, *req.HiddenMessages); err != nil {
 			internalError(w, err)
@@ -195,6 +224,20 @@ func (s *Server) handleUpdateCharacter(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// refuseUnlistedReasoning writes a 400 and returns false when level is set
+// but isn't one of the model's reasoning levels. "" (the model's default) is
+// always accepted.
+func (s *Server) refuseUnlistedReasoning(w http.ResponseWriter, modelName, level string) bool {
+	if level == "" {
+		return true
+	}
+	if m := s.cfg.ModelByName(modelName); m != nil && m.HasReasoning(level) {
+		return true
+	}
+	writeError(w, http.StatusBadRequest, fmt.Sprintf("reasoning level %q is not offered by %s", level, modelName))
+	return false
 }
 
 func (s *Server) handleDeleteCharacter(w http.ResponseWriter, r *http.Request) {

@@ -110,12 +110,15 @@ func (e *StatusError) Transient() bool {
 // wire body. Prior reasoning/thinking is never carried here — it is persisted
 // for display but excluded from model input.
 type Request struct {
-	Model           string
-	Messages        any      // chat-completions-shaped messages (e.g. []chatMsg)
-	Tools           any      // chat-completions-shaped tool defs, or nil
-	MaxTokens       int      // 0 ⇒ omit
-	Temperature     *float64 // nil ⇒ omit (Codex rejects it regardless)
-	ReasoningEffort string   // "", "low", "medium", "high" — reserved; not yet populated
+	Model       string
+	Messages    any      // chat-completions-shaped messages (e.g. []chatMsg)
+	Tools       any      // chat-completions-shaped tool defs, or nil
+	MaxTokens   int      // 0 ⇒ omit
+	Temperature *float64 // nil ⇒ omit (Codex rejects it regardless)
+	// ReasoningEffort is sent as reasoning_effort (chat-completions) or
+	// reasoning.effort (Responses) exactly as given; "" ⇒ omitted, leaving the
+	// model's default. Valid values depend on the model (config.Model.Reasoning).
+	ReasoningEffort string
 	// CacheKey is a stable identifier (e.g. per conversation) sent as the
 	// Responses prompt_cache_key so a conversation's requests route to the same
 	// prompt cache. Empty ⇒ omitted. Only used on the Responses surface.
@@ -228,6 +231,9 @@ func (p *httpProvider) Stream(ctx context.Context, req Request, h Handler) (Comp
 		if req.CacheKey != "" {
 			extra["prompt_cache_key"] = req.CacheKey
 		}
+		if req.ReasoningEffort != "" {
+			extra["reasoning_effort"] = req.ReasoningEffort
+		}
 		if payload, err = BuildResponsesBody(req.Model, req.Messages, req.Tools, extra, true); err != nil {
 			return Completion{}, err
 		}
@@ -246,6 +252,9 @@ func (p *httpProvider) Stream(ctx context.Context, req Request, h Handler) (Comp
 		}
 		if req.Temperature != nil {
 			body["temperature"] = *req.Temperature
+		}
+		if req.ReasoningEffort != "" {
+			body["reasoning_effort"] = req.ReasoningEffort
 		}
 		payload, _ = json.Marshal(body)
 	}

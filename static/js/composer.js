@@ -1,4 +1,5 @@
 import { icon } from './icons.js';
+import { escapeHtml, reasoningLabel } from './utils.js';
 
 const composerContainer = document.getElementById('composer-container');
 
@@ -13,15 +14,38 @@ let state = {
   canAttach: false,    // selected model supports image input
   attachments: [],     // uploaded-but-unsent attachment metas
   uploading: 0,        // in-flight upload count
+  onReasoning: null,   // (level) => void, when the user picks a reasoning level
+  reasoningLevels: [], // the selected model's levels, lowest first; [] hides the control
+  reasoningValue: '',  // the level that will be sent
 };
 
 let blurWatcher = null;
 
-export function init({ onSend, onStop, onUpload }) {
+export function init({ onSend, onStop, onUpload, onReasoning }) {
   state.onSend = onSend;
   state.onStop = onStop;
   state.onUpload = onUpload;
+  state.onReasoning = onReasoning;
   render();
+}
+
+// setReasoning shows the reasoning control with the model's levels and the
+// level that will be sent; an empty list hides it.
+export function setReasoning(levels, value) {
+  state.reasoningLevels = levels || [];
+  state.reasoningValue = value || '';
+  renderReasoning();
+}
+
+function renderReasoning() {
+  const wrap = composerContainer.querySelector('.composer-reasoning');
+  if (!wrap) return;
+  wrap.hidden = state.reasoningLevels.length === 0;
+  const select = wrap.querySelector('select');
+  select.innerHTML = state.reasoningLevels
+    .map(l => `<option value="${escapeHtml(l)}">${escapeHtml(reasoningLabel(l))}</option>`)
+    .join('');
+  select.value = state.reasoningValue;
 }
 
 // setCanAttach toggles the attach control based on the current model/character.
@@ -42,6 +66,8 @@ export function setStreaming(active) {
   const btn = composerContainer.querySelector('.composer-send');
   const textarea = composerContainer.querySelector('.composer-textarea');
   const attachBtn = composerContainer.querySelector('.composer-attach');
+  const reasoningSelect = composerContainer.querySelector('.composer-reasoning select');
+  if (reasoningSelect) reasoningSelect.disabled = active;
   if (btn) {
     if (active) {
       btn.innerHTML = icon('square');
@@ -85,6 +111,10 @@ function render() {
         placeholder="send a message"
         rows="1"
       ></textarea>
+      <label class="composer-reasoning" title="Reasoning" hidden>
+        ${icon('brain')}
+        <select aria-label="Reasoning"></select>
+      </label>
       <button class="composer-send" id="composer-send" disabled title="Send">
         ${icon('send')}
       </button>
@@ -96,6 +126,13 @@ function render() {
   const sendBtn = document.getElementById('composer-send');
   const attachBtn = document.getElementById('composer-attach');
   const fileInput = document.getElementById('composer-file');
+  const reasoningSelect = composerContainer.querySelector('.composer-reasoning select');
+
+  reasoningSelect.addEventListener('change', () => {
+    state.reasoningValue = reasoningSelect.value;
+    state.onReasoning?.(reasoningSelect.value);
+  });
+  renderReasoning();
 
   textarea.addEventListener('input', () => {
     autoResize(textarea);

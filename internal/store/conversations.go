@@ -14,13 +14,16 @@ type Conversation struct {
 	CharacterID            *int64  `json:"character_id"`
 	Title                  *string `json:"title"`
 	BackgroundAttachmentID *int64  `json:"background_attachment_id"`
-	CreatedAt              string  `json:"created_at"`
-	UpdatedAt              string  `json:"updated_at"`
+	// ReasoningEffort is the conversation's reasoning level; '' follows the
+	// character's default, then the model's.
+	ReasoningEffort string `json:"reasoning_effort"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
 }
 
 func (s *Store) ListConversations(userID int64, limit, offset int) ([]Conversation, error) {
 	rows, err := s.db.Query(
-		`SELECT id, user_id, model, character_id, title, background_attachment_id, created_at, updated_at
+		`SELECT id, user_id, model, character_id, title, background_attachment_id, reasoning_effort, created_at, updated_at
 		 FROM conversation WHERE user_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?`,
 		userID, limit, offset,
 	)
@@ -31,7 +34,7 @@ func (s *Store) ListConversations(userID int64, limit, offset int) ([]Conversati
 	var convs []Conversation
 	for rows.Next() {
 		var c Conversation
-		if err := rows.Scan(&c.ID, &c.UserID, &c.Model, &c.CharacterID, &c.Title, &c.BackgroundAttachmentID, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.UserID, &c.Model, &c.CharacterID, &c.Title, &c.BackgroundAttachmentID, &c.ReasoningEffort, &c.CreatedAt, &c.UpdatedAt); err != nil {
 			return nil, err
 		}
 		convs = append(convs, c)
@@ -42,10 +45,10 @@ func (s *Store) ListConversations(userID int64, limit, offset int) ([]Conversati
 func (s *Store) GetConversation(id, userID int64) (*Conversation, error) {
 	c := &Conversation{}
 	err := s.db.QueryRow(
-		`SELECT id, user_id, model, character_id, title, background_attachment_id, created_at, updated_at
+		`SELECT id, user_id, model, character_id, title, background_attachment_id, reasoning_effort, created_at, updated_at
 		 FROM conversation WHERE id = ? AND user_id = ?`,
 		id, userID,
-	).Scan(&c.ID, &c.UserID, &c.Model, &c.CharacterID, &c.Title, &c.BackgroundAttachmentID, &c.CreatedAt, &c.UpdatedAt)
+	).Scan(&c.ID, &c.UserID, &c.Model, &c.CharacterID, &c.Title, &c.BackgroundAttachmentID, &c.ReasoningEffort, &c.CreatedAt, &c.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -118,6 +121,13 @@ func (s *Store) UpdateConversationAfterMessage(id int64, model *string, characte
 		`UPDATE conversation SET model = ?, character_id = ?, updated_at = ? WHERE id = ?`,
 		model, characterID, now(), id,
 	)
+	return err
+}
+
+// SetConversationReasoningEffort sets the conversation's reasoning level
+// (” to follow the character's or model's default).
+func (s *Store) SetConversationReasoningEffort(id int64, effort string) error {
+	_, err := s.db.Exec(`UPDATE conversation SET reasoning_effort = ? WHERE id = ?`, effort, id)
 	return err
 }
 
@@ -260,13 +270,14 @@ func (s *Store) ForkConversation(sourceConvID, userID int64, untilMessageID int6
 		toolCalls        *string
 		toolCallID       *string
 		reasoning        string
+		reasoningEffort  string
 		model            *string
 		responseItems    string
 	}
 
 	rows, err := s.db.Query(
 		`SELECT id, role, content, name, character_id, prompt_tokens, completion_tokens, total_time_ms, tool_calls, tool_call_id, reasoning,
-		        model, response_items
+		        model, response_items, reasoning_effort
 		 FROM message WHERE conversation_id = ? AND id <= ? ORDER BY created_at ASC, id ASC`,
 		sourceConvID, untilMessageID,
 	)
@@ -276,7 +287,7 @@ func (s *Store) ForkConversation(sourceConvID, userID int64, untilMessageID int6
 	var msgRows []msgRow
 	for rows.Next() {
 		var m msgRow
-		if err := rows.Scan(&m.id, &m.role, &m.content, &m.name, &m.charID, &m.promptTokens, &m.completionTokens, &m.totalTimeMS, &m.toolCalls, &m.toolCallID, &m.reasoning, &m.model, &m.responseItems); err != nil {
+		if err := rows.Scan(&m.id, &m.role, &m.content, &m.name, &m.charID, &m.promptTokens, &m.completionTokens, &m.totalTimeMS, &m.toolCalls, &m.toolCallID, &m.reasoning, &m.model, &m.responseItems, &m.reasoningEffort); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -335,8 +346,8 @@ func (s *Store) ForkConversation(sourceConvID, userID int64, untilMessageID int6
 
 	t := now()
 	res, err := tx.Exec(
-		`INSERT INTO conversation (user_id, model, character_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		userID, src.Model, src.CharacterID, &title, t, t,
+		`INSERT INTO conversation (user_id, model, character_id, title, reasoning_effort, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		userID, src.Model, src.CharacterID, &title, src.ReasoningEffort, t, t,
 	)
 	if err != nil {
 		return nil, err
@@ -347,9 +358,9 @@ func (s *Store) ForkConversation(sourceConvID, userID int64, untilMessageID int6
 	newMsgID := make(map[int64]int64, len(msgRows))
 	for _, m := range msgRows {
 		res, err := tx.Exec(
-			`INSERT INTO message (conversation_id, role, content, name, character_id, created_at, prompt_tokens, completion_tokens, total_time_ms, tool_calls, tool_call_id, reasoning, model, response_items)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			newConv.ID, m.role, m.content, m.name, m.charID, t, m.promptTokens, m.completionTokens, m.totalTimeMS, m.toolCalls, m.toolCallID, m.reasoning, m.model, m.responseItems,
+			`INSERT INTO message (conversation_id, role, content, name, character_id, created_at, prompt_tokens, completion_tokens, total_time_ms, tool_calls, tool_call_id, reasoning, model, response_items, reasoning_effort)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			newConv.ID, m.role, m.content, m.name, m.charID, t, m.promptTokens, m.completionTokens, m.totalTimeMS, m.toolCalls, m.toolCallID, m.reasoning, m.model, m.responseItems, m.reasoningEffort,
 		)
 		if err != nil {
 			return nil, err

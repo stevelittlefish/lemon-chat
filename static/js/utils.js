@@ -36,3 +36,26 @@ export async function copyToClipboard(text) {
   textarea.remove();
   if (!copied) throw new Error('The browser could not copy to the clipboard.');
 }
+
+const REASONING_LABELS = {
+  none: 'None',
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra high',
+  max: 'Max',
+};
+
+// reasoningLabel is the display name of a reasoning level from lemon.toml.
+export function reasoningLabel(level) {
+  return REASONING_LABELS[level] ?? level;
+}
+
+// resolveReasoning mirrors config.ResolveReasoning: the first choice the
+// model lists, else its default. A model without levels gets ''.
+export function resolveReasoning(model, ...choices) {
+  const levels = model?.reasoning ?? [];
+  if (!levels.length) return '';
+  return choices.find(c => c && levels.includes(c)) ?? model.reasoning_default ?? '';
+}

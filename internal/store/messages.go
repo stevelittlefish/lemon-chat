@@ -27,6 +27,9 @@ type Message struct {
 	// {"provider_model": "...", "items": [...]}, replayed verbatim (including
 	// encrypted reasoning) to the same provider model. Empty otherwise.
 	ResponseItems string `json:"-"`
+	// ReasoningEffort is the reasoning level an assistant turn was generated
+	// with; '' when none was sent.
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
 // AssistantMeta is what an assistant turn stores besides its content.
@@ -34,6 +37,8 @@ type AssistantMeta struct {
 	Reasoning     string
 	Model         string // configured model name; "" stores NULL
 	ResponseItems string
+	// ReasoningEffort is the level sent with the request; "" when none was.
+	ReasoningEffort string
 }
 
 type MessageStats struct {
@@ -47,7 +52,7 @@ func (s *Store) ListMessages(conversationID int64) ([]Message, error) {
 	rows, err := s.db.Query(
 		`SELECT id, conversation_id, role, content, name, character_id, created_at,
 		        prompt_tokens, completion_tokens, cached_tokens, total_time_ms, tool_calls, tool_call_id, reasoning,
-		        model, response_items
+		        model, response_items, reasoning_effort
 		 FROM message WHERE conversation_id = ? ORDER BY created_at ASC, id ASC`,
 		conversationID,
 	)
@@ -61,7 +66,7 @@ func (s *Store) ListMessages(conversationID int64) ([]Message, error) {
 		var toolCallID *string
 		if err := rows.Scan(&m.ID, &m.ConversationID, &m.Role, &m.Content, &m.Name, &m.CharacterID, &m.CreatedAt,
 			&m.PromptTokens, &m.CompletionTokens, &m.CachedTokens, &m.TotalTimeMS, &m.ToolCalls, &toolCallID, &m.Reasoning,
-			&m.Model, &m.ResponseItems); err != nil {
+			&m.Model, &m.ResponseItems, &m.ReasoningEffort); err != nil {
 			return nil, err
 		}
 		if toolCallID != nil {
@@ -102,11 +107,11 @@ func (s *Store) createMessage(conversationID int64, role, content string, charac
 	res, err := s.db.Exec(
 		`INSERT INTO message (conversation_id, role, content, character_id, name, created_at,
 		                      prompt_tokens, completion_tokens, cached_tokens, total_time_ms, tool_calls, tool_call_id, reasoning,
-		                      model, response_items)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		                      model, response_items, reasoning_effort)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		conversationID, role, content, characterID, assistantName, t,
 		promptTokens, completionTokens, cachedTokens, totalTimeMS, toolCalls, tcID, meta.Reasoning,
-		model, meta.ResponseItems,
+		model, meta.ResponseItems, meta.ReasoningEffort,
 	)
 	if err != nil {
 		return nil, err

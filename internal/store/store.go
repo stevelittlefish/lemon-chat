@@ -1048,6 +1048,27 @@ func (s *Store) migrate() error {
 		log.Println("store: migration v51 → v52 complete")
 	}
 
+	if version < 53 {
+		// Reasoning effort: a character's default, a conversation's choice
+		// ('' follows the character, then the model's default) and the level
+		// each assistant turn was generated with.
+		log.Println("store: migrating v52 → v53 (add reasoning_effort to character, conversation and message)")
+		for _, stmt := range []string{
+			`ALTER TABLE character ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE conversation ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE message ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''`,
+		} {
+			if _, err := s.db.Exec(stmt); err != nil {
+				return err
+			}
+		}
+		if _, err := s.db.Exec(`INSERT INTO schema_version (version, timestamp) VALUES (53, ?)`, now()); err != nil {
+			return err
+		}
+		version = 53
+		log.Println("store: migration v52 → v53 complete")
+	}
+
 	log.Printf("store: schema ready at version %d", version)
 	return nil
 }

@@ -167,3 +167,54 @@ func TestModelPreservesReasoningDefaultsOn(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveReasoning(t *testing.T) {
+	cfg := &Config{Models: []Model{
+		{Name: "qwen", Reasoning: []string{"none", "low", "high"}},
+		{Name: "nemo", Reasoning: []string{"low", "high", "max"}},
+		{Name: "off-only", Reasoning: []string{"none"}},
+		{Name: "plain"},
+	}}
+	cases := []struct {
+		model   string
+		choices []string
+		want    string
+	}{
+		{"qwen", nil, "low"},                       // lowest level that isn't off
+		{"qwen", []string{"", ""}, "low"},          // nothing chosen
+		{"qwen", []string{"none", "high"}, "none"}, // conversation wins
+		{"qwen", []string{"", "high"}, "high"},     // character next
+		{"qwen", []string{"max", "high"}, "high"},  // unlisted choice skipped
+		{"nemo", []string{"none"}, "low"},          // none not listed: default
+		{"off-only", nil, "none"},                  // only level
+		{"plain", []string{"high"}, ""},            // no control: nothing sent
+		{"unknown", []string{"high"}, ""},
+	}
+	for _, c := range cases {
+		if got := cfg.ResolveReasoning(c.model, c.choices...); got != c.want {
+			t.Errorf("ResolveReasoning(%q, %q) = %q, want %q", c.model, c.choices, got, c.want)
+		}
+	}
+}
+
+func TestValidateReasoningLevels(t *testing.T) {
+	for _, tc := range []struct {
+		levels []string
+		ok     bool
+	}{
+		{[]string{"none", "low", "high", "xhigh"}, true},
+		{[]string{"low", "medium", "high", "xhigh", "max"}, true},
+		{nil, true},
+		{[]string{"low", "bogus"}, false},
+		{[]string{"high", "low"}, false},
+		{[]string{"low", "low"}, false},
+	} {
+		cfg := &Config{
+			ModelServers: []ModelServer{{Name: "s"}},
+			Models:       []Model{{Name: "m", ModelServer: "s", Reasoning: tc.levels}},
+		}
+		if err := cfg.Validate(); (err == nil) != tc.ok {
+			t.Errorf("levels %q: err = %v, want ok=%v", tc.levels, err, tc.ok)
+		}
+	}
+}
