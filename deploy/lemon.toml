@@ -73,10 +73,10 @@ name     = "ollama"
 api_base = "http://ai.lemon.com:11434/v1"
 
 # ai3 (Strix Halo): Gufo serving nemochonk-nano, which house and coding-big reach
-# through lemon-proxy. No auth; one request at a time.
-[[model_server]]
-name     = "ai3"
-api_base = "http://ai3.lemon.com:8080/v1"
+# through lemon-proxy. No auth; one request at a time. No model uses it directly.
+# [[model_server]]
+# name     = "ai3"
+# api_base = "http://ai3.lemon.com:8080/v1"
 
 # Restricted servers cost money: only admins and users granted "Restricted
 # models" on the admin users page can use them.
